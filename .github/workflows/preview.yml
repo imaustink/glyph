@@ -4,7 +4,7 @@ name: Preview
 # Glyph (frontend, API, collab and a one-instance Postgres seeded with demo
 # data) at https://pr-<number>.glyph-preview.kurpuis.com, created by an Argo
 # CD ApplicationSet with a pull-request generator in the homelab repo
-# (kubernetes/argocd/glyph/). Argo CD deletes the environment, database
+# (kubernetes/workloads/glyph/argocd/). Argo CD deletes the environment, database
 # included, when the PR closes or loses the label.
 #
 # This workflow opts PRs in: it labels every same-repo PR `preview` when it is
@@ -20,6 +20,11 @@ name: Preview
 # passed for that push; until then the previous push's pods keep serving.
 # Argo often renders it before the image exists; ci.yml's restart-preview-pods
 # job then restarts the pods stuck in ImagePullBackOff so they pull it at once.
+#
+# The PR's preview comment says "deploying" until this workflow sees the
+# preview serving this push (scripts/preview-wait-ready.sh), then it's
+# replaced with the link. Waiting here rather than in ci.yml also covers a
+# preview revived by re-adding the label, which doesn't run CI.
 
 on:
   pull_request:
@@ -30,9 +35,11 @@ permissions:
   pull-requests: write
   issues: write
 
+# A newer push (or opting out) cancels a run still waiting on the previous
+# push's preview; the new run labels, comments and waits again.
 concurrency:
   group: preview-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   label:
@@ -41,12 +48,25 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       (github.event.action != 'labeled' || github.event.label.name == 'preview' || github.event.label.name == 'no-preview')
     runs-on: ubuntu-latest
+    # CI (~15 min) plus Argo CD's sync, with room to spare.
+    timeout-minutes: 50
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      # Footer for every state of the preview comment.
+      ABOUT: >-
+        A copy of Glyph with demo data you can edit, deployed by Argo CD; sign in
+        with Pocket ID (previews allow its `glyph-preview-users` group). It's
+        deleted when this PR closes or after 7 days without activity (add the
+        `preview` label, or push, to bring it back). Label the PR `no-preview`
+        to opt out.
     steps:
-      - name: Label and link the preview
+      - uses: actions/checkout@v4
+
+      - name: Label the PR and mark its preview as deploying
+        id: label
         run: |
           set -euo pipefail
           labels="$(gh pr view "$PR" --json labels --jq '.labels[].name')"
@@ -56,6 +76,7 @@ jobs:
               gh pr edit "$PR" --remove-label preview
             fi
             echo "PR is labeled no-preview — skipping"
+            echo "deploy=false" >>"$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -65,15 +86,27 @@ jobs:
             gh pr edit "$PR" --add-label preview
           fi
 
+          scripts/preview-comment.sh "$PR" "**Preview:** ⏳ deploying \`${HEAD_SHA:0:7}\`. The link appears here once it's up (after CI passes for this push).
+
+          $ABOUT"
+          echo "deploy=true" >>"$GITHUB_OUTPUT"
+
+      # Post the link only once the preview serves this push: the frontend
+      # reports this commit's tree hash and the API answers. Plain HTTPS; no
+      # cluster access.
+      - name: Wait for the preview, then link it
+        if: steps.label.outputs.deploy == 'true'
+        run: |
+          set -euo pipefail
           url="https://pr-$PR.glyph-preview.kurpuis.com"
-          marker='<!-- glyph-preview -->'
-          body="$marker
-          **Preview:** $url
+          tree="$(gh api "repos/$GH_REPO/commits/$HEAD_SHA" --jq .commit.tree.sha)"
+          if PREVIEW_TIMEOUT_SECONDS=2700 scripts/preview-wait-ready.sh "$PR" "$tree"; then
+            scripts/preview-comment.sh "$PR" "**Preview:** $url (\`${HEAD_SHA:0:7}\`)
 
-          Deployed by Argo CD once CI passes for the latest push, with demo data you can edit; sign in with Pocket ID (previews allow members of its \`glyph-preview-users\` group). It's deleted when this PR closes or after 7 days without activity (add the \`preview\` label, or push, to bring it back). Label the PR \`no-preview\` to opt out."
+          $ABOUT"
+          else
+            scripts/preview-comment.sh "$PR" "**Preview:** ⚠️ \`${HEAD_SHA:0:7}\` didn't come up within 45 minutes. Usually CI failed (no image is built until it passes); otherwise see the Argo CD app \`glyph-pr-$PR\` at https://argocd.kurpuis.com/applications/argocd/glyph-pr-$PR. Push again, or re-run this workflow, to retry.
 
-          existing="$(gh api "repos/$GH_REPO/issues/$PR/comments" --paginate \
-            --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n1)"
-          if [ -z "$existing" ]; then
-            gh pr comment "$PR" --body "$body"
+          $ABOUT"
+            exit 1
           fi
