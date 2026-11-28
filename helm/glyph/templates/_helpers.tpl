@@ -218,7 +218,7 @@ running pods are untouched. Included by the API Deployment template.
 {{- range $images }}
 {{- $tag := index . 1 | toString }}
 {{- if or (not $tag) (eq $tag "latest") }}
-{{- fail (printf "%s.image.tag must be an immutable tag under Argo CD (got %q). Production's is set by CD (scripts/argocd-deploy.sh): re-run it." (index . 0) $tag) }}
+{{- fail (printf "%s.image.tag must be an immutable tag under Argo CD (got %q). Production's is sha-<commit>, from the Argo CD Application's parameters (homelab)." (index . 0) $tag) }}
 {{- end }}
 {{- end }}
 {{- end }}
