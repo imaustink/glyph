@@ -1,0 +1,33 @@
+name: Preview cleanup
+
+# Delete the branch preview/pr-<n> when a PR closes. ci.yml's release-preview
+# job moves it to each push's commit once its images exist; the preview
+# ApplicationSet (homelab) renders it. The preview itself is deleted by the
+# ApplicationSet when the PR closes (or loses the `preview` label); this only
+# tidies the branch. An expired preview keeps its branch while the PR is open,
+# so re-adding the label brings it back at the same commit without a rebuild.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: write
+
+jobs:
+  delete-branch:
+    if: >-
+      github.repository == 'imaustink/glyph' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete preview/pr-${{ github.event.pull_request.number }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # 404/422 when the branch was never created (CI never passed).
+          gh api -X DELETE "repos/$GH_REPO/git/refs/heads/preview/pr-$PR" \
+            || echo "no preview/pr-$PR branch"

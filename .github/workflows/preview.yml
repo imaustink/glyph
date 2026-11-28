@@ -14,12 +14,13 @@ name: Preview
 # the label from PRs that go quiet. Fork PRs are skipped: their CI gets no registry
 # credentials, so no image is ever built for them to run.
 #
-# The preview runs the image ci.yml's build-preview-image job builds from the
-# PR's head commit (the same commit whose chart and migrations Argo CD
-# renders) and publishes as sha-<head commit>, so it comes up once CI has
-# passed for that push; until then the previous push's pods keep serving.
-# Argo often renders it before the image exists; ci.yml's restart-preview-pods
-# job then restarts the pods stuck in ImagePullBackOff so they pull it at once.
+# The preview runs whatever the branch preview/pr-<number> points at: the
+# chart (and migrations) at that commit and the images tagged sha-<commit>.
+# ci.yml's build-preview-image builds the head commit's images, then its
+# release-preview job moves the branch to that commit, so Argo CD never sees a
+# commit without images. A push comes up once CI has passed for it; until then
+# the previous push keeps serving. preview-cleanup.yml deletes the branch when
+# the PR closes.
 #
 # The PR's preview comment says "deploying" until this workflow sees the
 # preview serving this push (scripts/preview-wait-ready.sh), then it's
