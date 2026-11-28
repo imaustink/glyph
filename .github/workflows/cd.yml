@@ -1,5 +1,25 @@
 name: CD
 
+# Production is GitOps: the Argo CD Application `glyph` (homelab repo,
+# kubernetes/workloads/glyph/argocd/) tracks this repo's `production` branch,
+# renders helm/glyph at that commit, and runs the images tagged
+# sha-<that commit>. This workflow never touches the cluster. On every merge
+# to main it:
+#
+#   1. builds the three images from the merge commit (build-images.yml; an
+#      image is reused only if this exact tree was already built, i.e. the
+#      content is byte-identical) and tags them sha-<commit>;
+#   2. fast-forwards `production` to the commit, once its images exist.
+#
+# Argo CD then syncs: the migrate Job is a Sync hook in wave -1 (after the
+# database, before the Deployments), so a failed migration fails the sync and
+# the old pods keep serving. Nothing is rolled back automatically (see
+# docs/runbooks/migrations.md). Failed syncs alert through Alertmanager/ntfy
+# (homelab), not here.
+#
+# The chart and the images always come from the same commit, so the
+# migrations and the binaries can't drift apart.
+
 on:
   push:
     branches: [main]
@@ -8,100 +28,52 @@ on:
       - ".github/workflows/release-desktop.yml"
       - ".github/workflows/prepare-desktop-release.yml"
       - ".github/workflows/tag-desktop-release.yml"
-  # Redeploy the current tip of main without needing an empty commit — for
-  # when a deploy has to be repeated after fixing something outside this repo.
+  # Release the current tip of main again, e.g. after its build failed for a
+  # reason outside this repo.
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Deploys must not overlap. One run starts per push, so merging a batch of PRs
-# back-to-back starts a run per merge, and they race: each resolves its own
-# image tag, then whichever reaches `helm upgrade` last wins regardless of
-# which commit is newer.
+# Releases must not overlap, and must land in merge order: a release from an
+# older commit landing after a newer one would move production backwards
+# (on 2026-09-23 that left the API crash-looping on a schema newer than its
+# binary). The push to `production` is never forced, so git refuses a move
+# backwards anyway; serialising keeps that from turning into failed runs.
 #
-# That is not hypothetical. On 2026-09-23 three runs overlapped and applied in
-# this order:
-#
-#   04:46:12  #35  db667069
-#   04:46:16  #37  c8b66bcf   <- tip of main
-#   04:49:47  #34  1ae3b3da   <- oldest of the three, landed last
-#
-# #34 was last because it had to build its images first (its merge-commit tree
-# had no prebuilt tag), which took ~7 minutes while the other two sailed past.
-# Production ended up on #34's tree, and because #35 had already applied
-# migration 17, the API's `run-migrations` init container went into a
-# permanent CrashLoopBackOff — its ConfigMap stopped at 16:
-#
-#   error: no migration found for version 17
-#
-# Migrations only roll forward, so that state does not recover on retry.
-# Serialising deploys keeps them in merge order, which keeps the schema and
-# the binary moving in the same direction.
-#
-# `cancel-in-progress: false` queues rather than cancels: killing a run midway
-# through `helm upgrade` is how releases get stranded in pending-upgrade. Only
-# one run is ever queued — GitHub drops an older pending run when a newer one
-# arrives — so intermediate commits are skipped and the tip of main ships.
+# `cancel-in-progress: false` queues rather than cancels. Only one run is ever
+# queued (GitHub drops an older pending run when a newer one arrives), so
+# intermediate commits are skipped and the tip of main ships.
 concurrency:
   group: cd-deploy
   cancel-in-progress: false
 
 jobs:
-  # The image for this commit's content was usually built and pushed by
-  # ci.yml's build-and-push job when it ran on the PR that got merged —
-  # tagged by git tree hash rather than commit SHA, since the PR branch's
-  # commit SHA and this merge commit's SHA differ (unless every merge is
-  # a fast-forward), but the tree hash is identical on both as long as
-  # the file contents are unchanged. So deploy just references that tag.
-  #
-  # ...but not always: a PR from a fork gets no secrets on `pull_request`,
-  # so ci.yml skips build-and-push there and the tag is missing. Back it
-  # fill here via the shared build-images.yml workflow — `skip-existing` makes
-  # every image whose tree-hash manifest already exists a no-op, so this only
-  # builds what's actually missing. Fork code only ever reaches a registry
-  # credential after a maintainer has reviewed and merged it. The build runs on
-  # GitHub-hosted runners; only the deploy job below needs self-hosted.
-  build-missing:
+  # GitHub-hosted runners; no production credentials needed. Fork PRs never
+  # built images (no secrets on pull_request), so their merges build here.
+  build:
     if: github.repository == 'imaustink/glyph'
     uses: ./.github/workflows/build-images.yml
     with:
       skip-existing: true
+      extra-tag: sha-${{ github.sha }}
     secrets:
       REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
       REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
 
-  # Production is the Argo CD Application `glyph` (homelab repo,
-  # kubernetes/argocd/glyph/), which renders helm/glyph from this repo with
-  # the production values from homelab. This job only tells it which commit
-  # to run; scripts/argocd-deploy.sh does that and waits, in order, for:
-  #   1. Argo's sync of this exact commit: the migrate Job is a Sync hook
-  #      (wave -1) that runs after the database and before the Deployments
-  #      (wave 0), so a failed migration fails the sync and this job;
-  #   2. every Deployment (frontend, api, collab) to finish rolling out.
-  # Nothing is rolled back automatically, the same policy as the Helm deploy
-  # this replaced: the migrations have already applied, and rolling back to
-  # a revision from before PR #46 recreates API pods whose init container
-  # runs `migrate up` against a newer schema and crash-loops. A failed
-  # rollout leaves the old ReplicaSet's pods serving, which is the safe
-  # state. Recovery is in docs/runbooks/migrations.md.
-  #
-  # The chart revision (this commit) and the image tag (its tree hash) are
-  # set in one patch, so the migrations ConfigMap and the binaries can't
-  # drift apart, and the cd-deploy concurrency group above still keeps
-  # deploys in merge order.
-  deploy:
-    needs: build-missing
+  # The release is a git push: this job's token can write `production` (the
+  # main-branch ruleset doesn't cover it), and pushes made with it don't start
+  # workflows, so there's no loop.
+  release:
+    needs: build
     if: github.repository == 'imaustink/glyph'
-    runs-on: arc-runner-set
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
-
-      # Pinned, like Helm was: the script relies on `rollout status -l`.
-      - name: Install kubectl
-        uses: azure/setup-kubectl@v4
         with:
-          version: v1.31.1
+          fetch-depth: 0
 
-      - name: Deploy through Argo CD
-        run: scripts/argocd-deploy.sh "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')"
+      - name: Fast-forward production to this commit
+        run: git push origin "$GITHUB_SHA:refs/heads/production"
