@@ -3,8 +3,10 @@
 # tracking the `production` branch; CD builds the merge commit's images and
 # then fast-forwards `production` to it. It never touches the cluster.
 
-_cd() { grep -vE '^[[:space:]]*#' "$REPO_ROOT/.github/workflows/cd.yml"; }
-_cd_job() { awk -v j="  $1:" '$0 == j {on=1; next} on && /^  [a-z]/ {on=0} on' "$REPO_ROOT/.github/workflows/cd.yml" | grep -vE '^[[:space:]]*#'; }
+# `|| true`: run.sh is `set -e`, and grep exits 1 when a job is missing; that
+# must fail the test's assertions, not abort the whole suite.
+_cd() { grep -vE '^[[:space:]]*#' "$REPO_ROOT/.github/workflows/cd.yml" || true; }
+_cd_job() { awk -v j="  $1:" '$0 == j {on=1; next} on && /^  [a-z]/ {on=0} on' "$REPO_ROOT/.github/workflows/cd.yml" | grep -vE '^[[:space:]]*#' || true; }
 
 test_cd_builds_the_merge_commit_and_tags_it_by_commit() {
   local j; j="$(_cd_job build)"
