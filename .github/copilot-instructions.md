@@ -499,12 +499,11 @@ Glyph deploys via GitHub Actions on push to `main`, using a self-hosted runner o
 ### How it works
 
 - **Runner**: ARC (Actions Runner Controller) v2, deployed in the `github-runner` namespace of the homelab cluster. Runners scale 0→3 on demand.
-- **Workflow**: `.github/workflows/deploy.yml` — builds Docker images, pushes to `registry.kurpuis.com:5000`, runs `helm upgrade` into the `glyph` namespace.
+- **Workflow**: `.github/workflows/cd.yml` — on merge to `main`, builds the merge commit's images (tree-hash tag, plus `sha-<commit>`) on GitHub-hosted runners, then fast-forwards the `production` branch to that commit. Argo CD (homelab repo) tracks `production` and deploys it: chart from that commit, images `sha-<commit>`. CD never touches the cluster. Never `helm upgrade` or `kubectl` production: Argo CD owns it.
 - **`runs-on: arc-runner-set`** — must match the Helm release name of the runner scale set. Do NOT use `self-hosted`.
 - **Docker**: available via DinD (Docker-in-Docker) sidecar in the runner pod. No extra setup needed for `docker build`/`docker push`.
-- **Helm & kubectl**: not pre-installed in the runner image. The workflow uses `azure/setup-helm@v4` and `azure/setup-kubectl@v4` to install them.
 - **Registry auth**: stored as GitHub Actions **repository secrets** (`REGISTRY_USERNAME`, `REGISTRY_PASSWORD`). The workflow runs `docker login` before building.
-- **Cluster auth**: the runner pod uses the `ci-deployer` ServiceAccount (bound via RoleBinding in the `glyph` namespace), which has permissions for Helm releases, deployments, services, jobs, etc. No kubeconfig needed.
+- **Release**: a `git push` of the commit to `production` with the workflow's own token (`contents: write`). Never forced, so production can't move backwards; the main-branch ruleset doesn't cover `production`.
 
 ### Infrastructure location
 

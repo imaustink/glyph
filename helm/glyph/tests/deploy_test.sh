@@ -1,12 +1,12 @@
 # shellcheck shell=bash
 # DI-18 — scripts/deploy.sh, the manual deploy path. It must never ship
 # anything but the tip of origin/main, must use the same tree-hash tags as CD
-# (not :latest under pullPolicy IfNotPresent), and must deploy the way CD does
-# (through Argo CD, scripts/argocd-deploy.sh), waiting for the rollout without
-# rolling back on its own.
+# (not :latest under pullPolicy IfNotPresent), and must release the way CD
+# does: tag the images sha-<commit>, then fast-forward `production` (which
+# Argo CD tracks), never forcing it and never rolling back on its own.
 
 # _deploy_repo — a throwaway clone (with an origin) holding deploy.sh, plus
-# stub docker/helm/kubectl/gh that log their arguments to $WORK/calls.
+# stub docker/helm/kubectl/argocd/gh that log their arguments to $WORK/calls.
 _deploy_repo() {
   local g=(git -c user.name=t -c user.email=t@example.com -c init.defaultBranch=main)
   "${g[@]}" init -q --bare "$WORK/origin.git"
@@ -14,7 +14,6 @@ _deploy_repo() {
   REPO="$WORK/repo"
   mkdir -p "$REPO/scripts" "$REPO/api/migrations" "$REPO/helm/glyph"
   cp "$REPO_ROOT/scripts/deploy.sh" "$REPO/scripts/deploy.sh"
-  cp "$REPO_ROOT/scripts/argocd-deploy.sh" "$REPO/scripts/argocd-deploy.sh"
   : >"$REPO/api/migrations/000001_init.up.sql"
   echo "name: glyph" >"$REPO/helm/glyph/Chart.yaml"
   # The repo's real ignore files, so the fixture can't hide what the real
@@ -32,7 +31,7 @@ _deploy_repo() {
   GITC=("${g[@]}" -C "$REPO")
 
   mkdir -p "$WORK/bin"
-  for tool in docker helm kubectl gh; do
+  for tool in docker helm kubectl argocd gh; do
     cat >"$WORK/bin/$tool" <<EOF
 #!/bin/sh
 echo "$tool \$*" >>"$WORK/calls"
@@ -44,22 +43,11 @@ exit 0
 EOF
     chmod +x "$WORK/bin/$tool"
   done
-  # kubectl: an Argo CD Application whose sync of whatever commit it was
-  # last pointed at succeeds at once.
-  cat >"$WORK/bin/kubectl" <<EOF
-#!/bin/sh
-echo "kubectl \$*" >>"$WORK/calls"
-case "\$*" in
-  *"get application"*) cat "$WORK/op-state" 2>/dev/null || echo "Succeeded|old|t0|" ;;
-  *"--type json"*)
-    sha=\$(printf '%s' "\$*" | sed -n 's/.*targetRevision", "value": "\([0-9a-f]*\)".*/\1/p')
-    echo "Succeeded|\$sha|t1|" >"$WORK/op-state" ;;
-esac
-exit 0
-EOF
-  chmod +x "$WORK/bin/kubectl"
   : >"$WORK/calls"
 }
+
+# The commit origin's `production` branch points at (empty if none).
+_production() { git --git-dir "$WORK/origin.git" rev-parse -q --verify refs/heads/production || true; }
 
 _run_deploy() {
   set +e
@@ -76,7 +64,7 @@ test_deploy_refuses_unless_at_origin_main_tip() {
   "${GITC[@]}" commit -q -m "local only"
   _run_deploy
   assert_render_fails 'origin/main'
-  assert_not_contains "$CALLS" '^(docker (build|push)|helm|kubectl)' "nothing built or deployed"
+  assert_not_contains "$CALLS" '^(docker (build|push)|helm|kubectl|argocd)' "nothing built or deployed"
 }
 
 test_deploy_refuses_dirty_tree() {
@@ -84,7 +72,7 @@ test_deploy_refuses_dirty_tree() {
   echo dirty >>"$REPO/helm/glyph/Chart.yaml"
   _run_deploy
   assert_render_fails 'uncommitted'
-  assert_not_contains "$CALLS" '^(docker (build|push)|helm|kubectl)' "nothing built or deployed"
+  assert_not_contains "$CALLS" '^(docker (build|push)|helm|kubectl|argocd)' "nothing built or deployed"
 }
 
 # Review (PR #46): an operator may still keep an untracked
@@ -106,7 +94,7 @@ test_deploy_refuses_untracked_file() {
   echo "export const x = 1" >"$REPO/src/lib/untracked.ts"
   _run_deploy
   assert_render_fails 'uncommitted'
-  assert_not_contains "$CALLS" '^(docker (build|push)|helm|kubectl)' "nothing built or deployed"
+  assert_not_contains "$CALLS" '^(docker (build|push)|helm|kubectl|argocd)' "nothing built or deployed"
 }
 
 # values-production.yaml holds production secrets; with `COPY . .` it would
@@ -122,24 +110,50 @@ test_deploy_refuses_while_cd_is_running() {
   echo "in_progress" >"$WORK/gh-runs"
   _run_deploy
   assert_render_fails 'CD'
-  assert_not_contains "$CALLS" '^(helm|kubectl)' "nothing deployed"
+  assert_not_contains "$CALLS" '^(helm|kubectl|argocd)' "nothing deployed"
 }
 
-test_deploy_uses_tree_hash_tags_and_waits() {
+test_deploy_uses_tree_hash_tags_and_releases_the_commit() {
   _deploy_repo
   local tree; tree="$("${GITC[@]}" rev-parse 'HEAD^{tree}')"
+  local head; head="$("${GITC[@]}" rev-parse HEAD)"
   _run_deploy
   assert_ok
   assert_not_contains "$CALLS" ':latest' "never :latest"
   assert_contains "$CALLS" "docker push docker.io/blackmarket/glyph-api:$tree" "api pushed under the tree hash"
   assert_contains "$CALLS" "docker push docker.io/blackmarket/glyph-collab:$tree" "collab pushed under the tree hash"
-  local head; head="$("${GITC[@]}" rev-parse HEAD)"
-  assert_contains "$CALLS" "^kubectl .*patch application glyph --type json" "points the Argo CD app at the commit"
-  assert_contains "$CALLS" "targetRevision\", \"value\": \"$head\"" "chart from the deployed commit"
-  assert_contains "$CALLS" "api.image.tag\", \"value\": \"$tree\"" "deploys the tree-hash tag"
-  assert_contains "$CALLS" "^kubectl -n glyph rollout status deployment" "waits for the rollout"
-  assert_not_contains "$CALLS" '^helm' "never helm-upgrades a release Argo CD owns"
+  for img in frontend api collab; do
+    assert_contains "$CALLS" "docker buildx imagetools create -t docker.io/blackmarket/glyph-$img:sha-$head docker.io/blackmarket/glyph-$img:$tree" "$img aliased to sha-<commit>"
+  done
+  assert_eq "$(_production)" "$head" "production fast-forwarded to the commit"
+  assert_not_contains "$CALLS" '^(kubectl|helm|argocd)' "never touches the cluster"
   assert_not_contains "$CALLS" 'rollout restart' "no extra restart"
+}
+
+# A push that isn't a fast-forward is refused: production can't move back.
+test_deploy_never_moves_production_backwards() {
+  _deploy_repo
+  local old; old="$("${GITC[@]}" rev-parse HEAD)"
+  echo next >"$REPO/next.txt"
+  "${GITC[@]}" add -A
+  "${GITC[@]}" commit -q -m next
+  "${GITC[@]}" push -q origin HEAD:main HEAD:production 2>/dev/null
+  local newer; newer="$("${GITC[@]}" rev-parse HEAD)"
+  # Pretend origin/main went back to the older commit (a force-push), so the
+  # tip-of-main guard passes for it.
+  "${GITC[@]}" push -q --force origin "$old:main" 2>/dev/null
+  "${GITC[@]}" reset -q --hard "$old"
+  _run_deploy
+  if [[ "$STATUS" -eq 0 ]]; then _fail "expected the release of an older commit to be refused"; fi
+  assert_eq "$(_production)" "$newer" "production stays on the newer commit"
+}
+
+test_deploy_refusals_leave_production_alone() {
+  _deploy_repo
+  echo "in_progress" >"$WORK/gh-runs"
+  _run_deploy
+  assert_render_fails 'CD'
+  assert_eq "$(_production)" "" "production not created"
 }
 
 # Review (PR #46): same policy as CD, no automatic rollback (see cd_test.sh).
@@ -147,8 +161,8 @@ test_deploy_upgrade_does_not_roll_back_automatically() {
   _deploy_repo
   _run_deploy
   assert_ok
-  assert_contains "$CALLS" 'patch application glyph' "deploy ran"
   assert_not_contains "$CALLS" '^helm' "no helm upgrade/rollback"
   assert_not_contains "$CALLS" 'rollback' "no scripted rollback"
-  assert_contains "$CALLS" 'rollout status .*--timeout' "bounded wait"
+  local f; f="$(grep -vE '^[[:space:]]*#' "$REPO_ROOT/scripts/deploy.sh")"
+  assert_not_contains "$f" 'push (-f|--force)|\+\$head' "the release push is never forced"
 }

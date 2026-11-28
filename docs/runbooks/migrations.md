@@ -4,9 +4,10 @@ How schema migrations run in the Argo CD deployment, what the failure states
 look like, and how to recover from them.
 
 Production is the Argo CD Application `glyph` (homelab repo,
-`kubernetes/argocd/glyph/`). CD (`scripts/argocd-deploy.sh`) points it at a
-commit of this repo for the chart and at that commit's tree hash for the
-images, then waits for the sync and the rollout. PR previews are separate
+`kubernetes/workloads/glyph/argocd/`). It tracks this repo's `production`
+branch: the chart from that commit, the images tagged `sha-<that commit>`. CD
+(`.github/workflows/cd.yml`) builds a merge's images and then fast-forwards
+`production` to it; Argo CD does the sync and the rollout. PR previews are separate
 Applications in the `glyph-preview` namespace with their own databases;
 nothing here applies to them except the Job mechanics.
 
@@ -128,10 +129,11 @@ read them first.
 
 ## No automatic rollback
 
-Nothing rolls production back on its own: CD and `scripts/deploy.sh` run
-`scripts/argocd-deploy.sh`, which fails when the sync or the rollout fails
-and does nothing else. Tests in `helm/glyph/tests/cd_test.sh`,
-`argocd_deploy_test.sh` and `deploy_test.sh` hold this.
+Nothing rolls production back on its own: CD and `scripts/deploy.sh` only
+ever move `production` forward (the push is never forced), and Argo CD leaves
+a failed sync failed. Tests in `helm/glyph/tests/cd_test.sh` and
+`deploy_test.sh` hold this. A failed sync alerts through Alertmanager to
+ntfy (homelab).
 
 **Why.** By the time a release can fail its rollout, the migrate hook has
 already applied the new migrations. Every chart revision from before PR #46
@@ -158,18 +160,25 @@ the safe state; nothing is urgent.
    kubectl -n glyph rollout status deploy/glyph-api --timeout 5s
    kubectl -n glyph describe pod <new-pod>     # or: logs <new-pod>
    ```
-   (or the Argo CD UI at https://argoci.kurpuis.com/applications/glyph).
-2. **Roll forward (preferred).** Fix the cause on `main` and redeploy
-   (`gh workflow run cd.yml --ref main`). If it was transient (an image pull,
-   the timeout), just re-run the deploy.
-3. **Roll back** by pointing the Application at an earlier commit of `main`
-   that is from PR #46 on (check that its `helm/glyph/templates/
-   api-deployment.yaml` has `wait-for-schema` and no `run-migrations`):
+   (or the Argo CD UI at https://argocd.kurpuis.com/applications/argocd/glyph).
+2. **Roll forward (preferred).** Fix the cause on `main` and merge; CD
+   releases it. If it was transient (an image pull, the timeout), Argo CD
+   won't retry the same commit on its own: press **Sync** on `glyph` in the
+   Argo CD UI (or `argocd app sync glyph`).
+3. **Roll back** by moving `production` to an earlier commit of `main` that
+   is from PR #46 on (check that its `helm/glyph/templates/
+   api-deployment.yaml` has `wait-for-schema` and no `run-migrations`). Its
+   images must be tagged `sha-<commit>`: true for anything CD released;
+   for older commits, alias the tree-hash images first.
    ```sh
    git fetch origin && sha=<commit>
-   scripts/argocd-deploy.sh "$sha" "$(git rev-parse "$sha^{tree}")"
+   for i in frontend api collab; do
+     docker buildx imagetools create -t docker.io/blackmarket/glyph-$i:sha-$sha \
+       docker.io/blackmarket/glyph-$i:$(git rev-parse "$sha^{tree}")
+   done
+   git push --force origin "$sha:refs/heads/production"
    ```
-   The next CD run moves it forward again. Argo CD's own rollback is
+   The next merge moves it forward again. Argo CD's own rollback is
    disabled while automated sync is on; don't turn sync off to use it.
 
 ## Failure: a sync is stuck
@@ -185,13 +194,14 @@ argocd app terminate-op glyph     # or "Terminate" on the sync in the UI
 ```
 
 Terminating leaves whatever already applied in place, the same as a failed
-sync. Then redeploy through CD.
+sync. Then sync again (UI or `argocd app sync glyph`) or merge a fix.
 
 ## Manual deploys
 
 `scripts/deploy.sh` is the fallback when CD can't run. It deploys only the
 clean tip of `origin/main`, refuses while a CD run is active, builds any
-missing tree-hash image, and then deploys exactly as CD does, with
-`scripts/argocd-deploy.sh` and no automatic rollback. Prefer
+missing tree-hash image, and then releases exactly as CD does: tag the
+images `sha-<commit>` and fast-forward `production`, with no automatic
+rollback. Prefer
 `gh workflow run cd.yml --ref main`. Never `helm upgrade` production by hand:
 Argo CD owns the release and its self-heal reverts it.

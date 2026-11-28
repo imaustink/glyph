@@ -11,13 +11,12 @@
 #     in CD's concurrency lock, so it checks instead — needs `gh`);
 #   * images are tagged by git tree hash, like CD, so the tag changes with
 #     the content and pullPolicy IfNotPresent can't serve a stale :latest;
-#   * it deploys the same way CD does, through Argo CD
-#     (scripts/argocd-deploy.sh): the migrate Sync hook runs first and any
-#     failure fails the deploy. Nothing is rolled back automatically: the
-#     migrations have already applied, and rolling back to a revision from
-#     before PR #46 crash-loops the API (its init container runs `migrate up`
-#     against the newer schema). A failed rollout leaves the old pods
-#     serving; see docs/runbooks/migrations.md to recover.
+#   * it releases the same way CD does: tag the images sha-<commit>, then
+#     fast-forward the `production` branch to the commit. Argo CD (the `glyph`
+#     Application in the homelab repo) tracks `production` and deploys it,
+#     migrate Sync hook first. Nothing is rolled back automatically: the
+#     migrations have already applied. A failed sync or rollout leaves the old
+#     pods serving; see docs/runbooks/migrations.md to recover.
 #
 # Production values live in the homelab repo and Argo CD reads them from
 # there; this script never needs them. Never `helm upgrade` production by
@@ -29,7 +28,7 @@ BUILD_ONLY=false
 
 usage() {
   echo "Usage: $0 [--build-only]"
-  echo "  --build-only    build and push any missing images; don't deploy"
+  echo "  --build-only    build and push any missing images; don't release"
   exit 1
 }
 
@@ -94,5 +93,14 @@ build_if_missing collab collab/Dockerfile .
 
 $BUILD_ONLY && { echo "✓ Images pushed"; exit 0; }
 
-# ── Deploy ─────────────────────────────────────────────────────────────────────
-REGISTRY="$REGISTRY" scripts/argocd-deploy.sh "$head" "$TAG"
+# ── Release ────────────────────────────────────────────────────────────────────
+# Argo CD names the images by the commit it syncs (sha-<commit>), so alias the
+# tree-hash images to that before production can point at the commit.
+for image in frontend api collab; do
+  docker buildx imagetools create -t "$REGISTRY/glyph-$image:sha-$head" "$REGISTRY/glyph-$image:$TAG"
+done
+echo "▸ Moving production to $head"
+# Not --force: a push that isn't a fast-forward is refused, so this can never
+# move production back to an older commit.
+git push origin "$head:refs/heads/production"
+echo "✓ production is $head; Argo CD deploys it (https://argocd.kurpuis.com/applications/argocd/glyph)"
