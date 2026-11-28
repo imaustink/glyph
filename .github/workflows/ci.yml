@@ -344,22 +344,33 @@ jobs:
       REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
       REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
 
-  # Argo CD often deploys a preview (sha-<head commit>) before the job above
-  # has pushed that image, leaving its pods in ImagePullBackOff for up to the
-  # kubelet's 5-minute back-off. Now that the image exists, restart them.
-  # Needs the runner's ci-deployer role in glyph-preview (homelab,
-  # kubernetes/manifests/github-runner/010-glyph-preview-rbac.yaml).
-  restart-preview-pods:
+  # Release the preview: point the branch preview/pr-<n> at the head commit,
+  # now that its images exist. The preview ApplicationSet (homelab) renders
+  # whatever that branch points at, with images sha-<that commit>, so Argo CD
+  # never sees a commit without images. A git push, no cluster access.
+  #
+  # Forced: a PR can be rebased, so the branch may move sideways. A run for an
+  # older push (the PR has moved on) skips instead of moving it back. Pushes
+  # made with this token don't start workflows. preview-cleanup.yml deletes
+  # the branch when the PR closes.
+  release-preview:
     needs: build-preview-image
-    runs-on: arc-runner-set
+    if: >-
+      github.repository == 'imaustink/glyph' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install kubectl
-        uses: azure/setup-kubectl@v4
         with:
-          version: v1.31.1
+          ref: ${{ github.event.pull_request.head.sha }}
 
-      - name: Restart pods stuck pulling the new image
-        run: scripts/preview-restart-stuck-pods.sh "${{ github.event.pull_request.number }}" "sha-${{ github.event.pull_request.head.sha }}"
+      - name: Point preview/pr-<n> at this commit
+        run: scripts/preview-release.sh "$PR" "$HEAD_SHA"
