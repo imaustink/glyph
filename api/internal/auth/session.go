@@ -32,7 +32,8 @@ const (
 	sessionDuration   = 7 * 24 * time.Hour // 1 week
 )
 
-// RegisterAuthRoutes adds /auth/login, /auth/callback, /auth/me, /auth/logout.
+// RegisterAuthRoutes adds /auth/login, /auth/callback, /auth/me, /auth/logout,
+// and /auth/desktop/complete (see desktop.go).
 func RegisterAuthRoutes(r *gin.Engine, cfg SessionConfig, users store.UserStore) {
 	km := newKeyManager(cfg.IssuerURL)
 	authCfg := Config{IssuerURL: cfg.IssuerURL, Audience: cfg.OAuth2.ClientID}
@@ -43,6 +44,7 @@ func RegisterAuthRoutes(r *gin.Engine, cfg SessionConfig, users store.UserStore)
 		a.GET("/callback", callbackHandler(cfg, authCfg, km, users))
 		a.GET("/me", SessionMiddleware(cfg, users), meHandler())
 		a.POST("/logout", logoutHandler(cfg))
+		a.GET("/desktop/complete", desktopCompleteHandler(cfg, users, newUsedHandoffs()))
 	}
 }
 
@@ -131,6 +133,7 @@ func loginHandler(cfg SessionConfig) gin.HandlerFunc {
 		// Store state and nonce in short-lived, HTTP-only cookies
 		setTempCookie(c, stateCookieName, state, cfg.CookieDomain, cfg.CookieSecure)
 		setTempCookie(c, nonceCookieName, nonce, cfg.CookieDomain, cfg.CookieSecure)
+		rememberDesktopLogin(c, cfg)
 
 		url := cfg.OAuth2.AuthCodeURL(state,
 			oauth2.SetAuthURLParam("nonce", nonce),
@@ -212,6 +215,20 @@ func callbackHandler(cfg SessionConfig, authCfg Config, km *keyManager, users st
 		if err != nil {
 			slog.Error("user upsert failed", "error", err, "sub", sub)
 			c.Redirect(http.StatusFound, cfg.FrontendURL+"?error=server_error")
+			return
+		}
+
+		// ── Desktop app sign-in: hand the result back to the app ─────────────
+		// The sign-in ran in the system browser on the desktop app's behalf;
+		// the session belongs in the app's webview, not this browser.
+		if port, challenge, ok := takeDesktopLogin(c, cfg); ok {
+			handoffURL, err := desktopHandoffURL(cfg, user.ID.String(), port, challenge)
+			if err != nil {
+				slog.Error("desktop handoff token creation failed", "error", err)
+				c.Redirect(http.StatusFound, cfg.FrontendURL+"?error=server_error")
+				return
+			}
+			c.Redirect(http.StatusFound, handoffURL)
 			return
 		}
 

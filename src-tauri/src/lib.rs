@@ -1,3 +1,5 @@
+mod browser_sign_in;
+
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::NewWindowResponse;
@@ -114,6 +116,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let url = initial_webview_url(&handle);
             let opener_handle = app.handle().clone();
+            let sign_in_handle = app.handle().clone();
             WebviewWindowBuilder::new(app, "main", url)
                 .title("Glyph")
                 .inner_size(1200.0, 800.0)
@@ -121,6 +124,17 @@ pub fn run() {
                 // Tauri's native file-drop handler swallows HTML5 drag events,
                 // which breaks drag-to-reorder in the sidebar.
                 .disable_drag_drop_handler()
+                // Embedded webviews can't use passkeys, so SSO providers that
+                // sign in with one fail here. Run the sign-in in the system
+                // browser instead and bring the session back into the app.
+                .on_navigation(move |url| {
+                    let server_url = load_config(&sign_in_handle).server_url;
+                    if browser_sign_in::is_server_login(url, server_url.as_deref()) {
+                        browser_sign_in::start(sign_in_handle.clone(), url.clone());
+                        return false;
+                    }
+                    true
+                })
                 // Links rendered with target="_blank" (and window.open calls)
                 // ask for a new window, which the webview silently drops.
                 // Hand them to the system browser instead.
