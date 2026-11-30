@@ -18,6 +18,7 @@ type stores struct {
 	oauthCodes   store.OAuthCodeStore
 	oauthTokens  store.OAuthTokenStore
 	webhooks     store.WebhookStore
+	handoffs     store.DesktopHandoffStore
 	// collab notifies the collab service of out-of-editor changes (nil = off).
 	collab store.CollabNotifier
 }
@@ -37,5 +38,6 @@ func newStores(pool *pgxpool.Pool) *stores {
 		oauthCodes:   store.NewOAuthCodeStore(pool),
 		oauthTokens:  store.NewOAuthTokenStore(pool),
 		webhooks:     store.NewWebhookStore(pool),
+		handoffs:     store.NewDesktopHandoffStore(pool),
 	}
 }

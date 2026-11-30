@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,7 +26,7 @@ func newServer(ctx context.Context, pool *pgxpool.Pool, s *stores, sessionSecret
 	// dev-auth opt-in) see the correct value.
 	to := defaultTimeouts()
 	r := gin.New()
-	r.Use(gin.Logger(), gin.Recovery(), requestDeadline(to.Request), handler.RequestIDMiddleware(), handler.SecurityHeadersMiddleware())
+	r.Use(accessLogger(gin.DefaultWriter), gin.Recovery(), requestDeadline(to.Request), handler.RequestIDMiddleware(), handler.SecurityHeadersMiddleware())
 
 	// Health check — no auth required
 	r.GET("/health", func(c *gin.Context) {
@@ -46,6 +49,47 @@ func newServer(ctx context.Context, pool *pgxpool.Pool, s *stores, sessionSecret
 	}
 
 	return newHTTPServer(":"+port, r, to)
+}
+
+// queryRedactedPaths are request paths whose query string carries credentials,
+// so the access log records them without it. /auth/desktop/complete takes a
+// desktop sign-in handoff token and its verifier: anyone who read both from
+// the logs could redeem them for a session.
+var queryRedactedPaths = map[string]bool{
+	"/auth/desktop/complete": true,
+}
+
+// accessLogger is gin.Logger with the same line format, except that requests
+// to queryRedactedPaths are logged without their query string.
+func accessLogger(out io.Writer) gin.HandlerFunc {
+	return gin.LoggerWithConfig(gin.LoggerConfig{Output: out, Formatter: accessLogFormatter})
+}
+
+func accessLogFormatter(param gin.LogFormatterParams) string {
+	path := param.Path
+	if param.Request != nil && queryRedactedPaths[param.Request.URL.Path] {
+		path, _, _ = strings.Cut(path, "?")
+	}
+
+	// Same as gin's default formatter.
+	var statusColor, methodColor, resetColor string
+	if param.IsOutputColor() {
+		statusColor = param.StatusCodeColor()
+		methodColor = param.MethodColor()
+		resetColor = param.ResetColor()
+	}
+	if param.Latency > time.Minute {
+		param.Latency = param.Latency.Truncate(time.Second)
+	}
+	return fmt.Sprintf("[GIN] %v |%s %3d %s| %13v | %15s |%s %-7s %s %#v\n%s",
+		param.TimeStamp.Format("2006/01/02 - 15:04:05"),
+		statusColor, param.StatusCode, resetColor,
+		param.Latency,
+		param.ClientIP,
+		methodColor, param.Method, resetColor,
+		path,
+		param.ErrorMessage,
+	)
 }
 
 // timeouts are the server's I/O limits plus the deadline every request's

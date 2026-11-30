@@ -134,7 +134,7 @@ func setupOIDCAuth(ctx context.Context, r *gin.Engine, s *stores, issuer, client
 		FrontendURL:   frontendURL,
 	}
 
-	auth.RegisterAuthRoutes(r, sessionCfg, users)
+	auth.RegisterAuthRoutes(r, sessionCfg, users, s.handoffs)
 	slog.Info("OIDC auth enabled", "issuer", issuer, "client_id", clientID)
 
 	sessionMw := auth.SessionMiddleware(sessionCfg, users)

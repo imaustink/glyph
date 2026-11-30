@@ -85,6 +85,8 @@ Because the tag is the tree hash, merging a PR whose branch is **behind `main`**
 
 Glyph also ships as a native desktop app for macOS and Linux (`src-tauri/`) — a thin window that connects to your self-hosted Glyph server, with automatic updates.
 
+Signing in from the desktop app opens your SSO provider in your default browser (so passkeys and password managers work), then returns you to the app. This needs a server that includes the desktop sign-in handoff (`/auth/desktop/complete`).
+
 ### Installing on macOS
 
 Download the `.dmg` from the [latest release](https://github.com/imaustink/glyph/releases). The app isn't notarized by Apple (notarization requires a paid Apple Developer account), so the first launch of a browser-downloaded copy is blocked by Gatekeeper with:
