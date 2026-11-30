@@ -87,6 +87,10 @@ Glyph also ships as a native desktop app for macOS and Linux (`src-tauri/`) — 
 
 Signing in from the desktop app opens your SSO provider in your default browser (so passkeys and password managers work), then returns you to the app. This needs a server that includes the desktop sign-in handoff (`/auth/desktop/complete`).
 
+### Releasing the desktop app
+
+On GitHub, go to **Releases → Draft a new release**, create a tag `desktop-vX.Y.Z` on `main`, write the notes and click **Publish release**. [`release-desktop.yml`](.github/workflows/release-desktop.yml) holds the release as a draft while it builds macOS and Linux, then publishes it with the installers and the updater's `latest.json` attached. The version comes from the tag, so there is nothing to bump in `src-tauri/`. Mark the release as a pre-release to ship it without offering it to existing installs as an update.
+
 ### Installing on macOS
 
 Download the `.dmg` from the [latest release](https://github.com/imaustink/glyph/releases). The app isn't notarized by Apple (notarization requires a paid Apple Developer account), so the first launch of a browser-downloaded copy is blocked by Gatekeeper with:

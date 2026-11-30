@@ -1,24 +1,60 @@
 name: Release Desktop App
 
+# To release: GitHub → Releases → "Draft a new release", create a tag named
+# desktop-vX.Y.Z (e.g. desktop-v0.1.4) on main, and click "Publish release".
+#
+# This workflow then:
+#   1. turns the release back into a draft, so the updater (which reads
+#      releases/latest/download/latest.json) keeps serving the previous
+#      release until every platform's build is attached;
+#   2. builds macOS (arm64 + x64) and Linux, stamping the version from the tag;
+#   3. publishes the release again once all builds have uploaded.
+#
+# If a build fails, the release stays a draft; "Re-run failed jobs" picks up
+# where it left off. Tick "Set as a pre-release" to ship without becoming the
+# release the updater offers.
+#
+# The version comes from the tag. The version in src-tauri/tauri.conf.json is
+# only used for local builds and doesn't need bumping.
+
 on:
-  push:
-    tags:
-      - "desktop-v*"
-  # tag-desktop-release.yml pushes the tag using the default GITHUB_TOKEN,
-  # which GitHub deliberately excludes from triggering the `push` event above
-  # (anti-recursion protection) — so it dispatches this workflow explicitly
-  # instead, passing the tag it just created.
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Tag to release (e.g. desktop-v0.1.2)"
-        required: true
+  release:
+    types: [published]
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-desktop-${{ github.event.release.tag_name }}
+
 jobs:
-  release:
+  prepare:
+    if: startsWith(github.event.release.tag_name, 'desktop-v')
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Read version from tag
+        id: version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="${TAG#desktop-v}"
+          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || {
+            echo "Tag must look like desktop-vX.Y.Z (got '$TAG')" >&2
+            exit 1
+          }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Hold the release as a draft while it builds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api -X PATCH "repos/${{ github.repository }}/releases/${{ github.event.release.id }}" \
+            -F draft=true --silent
+
+  build:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -33,7 +69,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref_name }}
+          ref: refs/tags/${{ github.event.release.tag_name }}
+
+      - name: Stamp version from tag
+        run: |
+          jq --arg v "${{ needs.prepare.outputs.version }}" '.version = $v' src-tauri/tauri.conf.json > tauri.conf.json.tmp
+          mv tauri.conf.json.tmp src-tauri/tauri.conf.json
 
       - uses: actions/setup-node@v4
         with:
@@ -63,15 +104,29 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build and release
+      - name: Build and upload to the release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ inputs.tag || github.ref_name }}
-          releaseName: "Glyph Desktop ${{ inputs.tag || github.ref_name }}"
-          releaseDraft: true
-          prerelease: false
+          releaseId: ${{ github.event.release.id }}
+          # Used for the download URLs in latest.json, which would otherwise
+          # point at the draft's temporary untagged-… URLs.
+          tagName: ${{ github.event.release.tag_name }}
           args: ${{ matrix.args }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      # Done with GITHUB_TOKEN, so this doesn't fire `release: published`
+      # again and loop.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAKE_LATEST: ${{ github.event.release.prerelease && 'false' || 'true' }}
+        run: |
+          gh api -X PATCH "repos/${{ github.repository }}/releases/${{ github.event.release.id }}" \
+            -F draft=false -f make_latest="$MAKE_LATEST" --silent

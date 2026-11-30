@@ -26,8 +26,6 @@ on:
     paths-ignore:
       - "src-tauri/**"
       - ".github/workflows/release-desktop.yml"
-      - ".github/workflows/prepare-desktop-release.yml"
-      - ".github/workflows/tag-desktop-release.yml"
   # Release the current tip of main again, e.g. after its build failed for a
   # reason outside this repo.
   workflow_dispatch:

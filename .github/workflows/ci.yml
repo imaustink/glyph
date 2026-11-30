@@ -6,8 +6,6 @@ on:
     paths-ignore:
       - "src-tauri/**"
       - ".github/workflows/release-desktop.yml"
-      - ".github/workflows/prepare-desktop-release.yml"
-      - ".github/workflows/tag-desktop-release.yml"
 
 permissions:
   contents: read
