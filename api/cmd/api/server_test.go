@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -84,4 +86,28 @@ func serve(t *testing.T, srv *http.Server) string {
 	}()
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 	return "http://" + ln.Addr().String()
+}
+
+// The desktop sign-in handoff and its verifier travel in the query string of
+// /auth/desktop/complete; together they can be redeemed for a session, so
+// they must never reach the access log. Other requests keep their query.
+func TestAccessLogger_RedactsDesktopHandoffQuery(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var buf bytes.Buffer
+	r := gin.New()
+	r.Use(accessLogger(&buf))
+	r.GET("/auth/desktop/complete", func(c *gin.Context) { c.Status(http.StatusFound) })
+	r.GET("/api/v1/pages", func(c *gin.Context) { c.Status(http.StatusOK) })
+
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet,
+		"/auth/desktop/complete?handoff=secret-token&verifier=secret-verifier", nil))
+	line := buf.String()
+	assert.Contains(t, line, `"/auth/desktop/complete"`)
+	assert.NotContains(t, line, "secret-token")
+	assert.NotContains(t, line, "secret-verifier")
+	assert.NotContains(t, line, "?")
+
+	buf.Reset()
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/pages?limit=5", nil))
+	assert.Contains(t, buf.String(), `"/api/v1/pages?limit=5"`)
 }
