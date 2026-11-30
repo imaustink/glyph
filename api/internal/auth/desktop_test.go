@@ -239,9 +239,7 @@ func TestDesktopCompleteHandler(t *testing.T) {
 
 	// A wrong verifier is rejected without using up the token.
 	w := complete("wrong")
-	if loc := w.Header().Get("Location"); loc != cfg.FrontendURL+"?error=desktop_handoff_failed" {
-		t.Fatalf("wrong verifier: Location = %q", loc)
-	}
+	assertDesktopFailurePage(t, "wrong verifier", w)
 	if cookieNamed(w.Result().Cookies(), sessionCookieName) != nil {
 		t.Fatal("wrong verifier: must not set a session cookie")
 	}
@@ -295,7 +293,24 @@ func TestDesktopCompleteHandler_ReplayAcrossInstances(t *testing.T) {
 	if cookieNamed(w.Result().Cookies(), sessionCookieName) != nil {
 		t.Fatal("replay on another replica: must not set a session cookie")
 	}
-	if loc := w.Header().Get("Location"); loc != cfg.FrontendURL+"?error=desktop_handoff_failed" {
-		t.Fatalf("replay on another replica: Location = %q", loc)
+	assertDesktopFailurePage(t, "replay on another replica", w)
+}
+
+// A failed redemption must answer with an error page, not a redirect: a
+// redirect into the frontend ends at /auth/login, which the desktop app turns
+// into a fresh browser sign-in, looping forever on a persistent failure.
+func assertDesktopFailurePage(t *testing.T, name string, w *httptest.ResponseRecorder) {
+	t.Helper()
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("%s: status = %d, want %d", name, w.Code, http.StatusBadRequest)
+	}
+	if loc := w.Header().Get("Location"); loc != "" {
+		t.Fatalf("%s: must not redirect, Location = %q", name, loc)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("%s: Content-Type = %q", name, ct)
+	}
+	if !strings.Contains(w.Body.String(), `href="/auth/login"`) {
+		t.Fatalf("%s: page has no retry link", name)
 	}
 }

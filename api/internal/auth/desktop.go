@@ -192,25 +192,62 @@ func desktopCompleteHandler(cfg SessionConfig, users store.UserStore, used store
 		userID, err := redeemDesktopHandoff(c.Request.Context(), cfg, used, c.Query("handoff"), c.Query("verifier"))
 		if err != nil {
 			slog.Warn("desktop sign-in handoff rejected", "error", err)
-			c.Redirect(http.StatusFound, cfg.FrontendURL+"?error=desktop_handoff_failed")
+			desktopFailurePage(c, http.StatusBadRequest)
 			return
 		}
 		if _, err := users.GetByID(c.Request.Context(), userID); err != nil {
 			slog.Warn("desktop sign-in handoff for unknown user", "user_id", userID)
-			c.Redirect(http.StatusFound, cfg.FrontendURL+"?error=desktop_handoff_failed")
+			desktopFailurePage(c, http.StatusBadRequest)
 			return
 		}
 
 		sessionToken, err := createSessionToken(userID.String(), cfg.SessionSecret, sessionDuration)
 		if err != nil {
 			slog.Error("session token creation failed", "error", err)
-			c.Redirect(http.StatusFound, cfg.FrontendURL+"?error=server_error")
+			desktopFailurePage(c, http.StatusInternalServerError)
 			return
 		}
 		setSessionCookie(c, sessionToken, cfg.CookieDomain, cfg.CookieSecure, int(sessionDuration.Seconds()))
 		c.Redirect(http.StatusFound, cfg.FrontendURL)
 	}
 }
+
+// desktopFailurePage is the webview's response when a desktop sign-in can't
+// be completed. It must not redirect into the app: the frontend would get a
+// 401 from /auth/me and navigate to /auth/login, which the desktop app turns
+// into a new system-browser sign-in. With an identity-provider session still
+// alive, that sign-in comes straight back here, so a persistent failure would
+// open browser tabs forever. Instead the user sees what happened and retries
+// by clicking the link, which goes to /auth/login on this same server.
+func desktopFailurePage(c *gin.Context, status int) {
+	c.Header("Cache-Control", "no-store")
+	c.Data(status, "text/html; charset=utf-8", []byte(desktopFailureHTML))
+}
+
+const desktopFailureHTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign-in failed – Glyph</title>
+<style>
+body{font-family:system-ui,-apple-system,sans-serif;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#fafafa;color:#222}
+main{max-width:28rem;padding:2rem;text-align:center}
+h1{font-size:1.25rem;margin:0 0 .75rem}
+p{margin:0 0 1.5rem;line-height:1.5;color:#555}
+a{display:inline-block;padding:.5rem 1rem;border-radius:.375rem;background:#222;color:#fff;text-decoration:none}
+@media (prefers-color-scheme:dark){body{background:#111;color:#eee}p{color:#aaa}a{background:#eee;color:#111}}
+</style>
+</head>
+<body>
+<main>
+<h1>Sign-in couldn't be completed</h1>
+<p>Glyph couldn't finish signing you in from your browser. The sign-in may have expired or already been used, or the server may be having trouble.</p>
+<a href="/auth/login">Try again</a>
+</main>
+</body>
+</html>
+`
 
 // clearTempCookie clears a cookie set by setTempCookie (which lives on the
 // /auth path, so clearing it on / would not remove it).
