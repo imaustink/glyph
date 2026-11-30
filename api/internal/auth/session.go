@@ -33,7 +33,7 @@ const (
 )
 
 // RegisterAuthRoutes adds /auth/login, /auth/callback, /auth/me, /auth/logout,
-// and /auth/desktop/complete (see desktop.go). handoffs records redeemed
+// /auth/desktop/begin and /auth/desktop/complete (see desktop.go). handoffs records redeemed
 // desktop handoff tokens and must be shared across API replicas.
 func RegisterAuthRoutes(r *gin.Engine, cfg SessionConfig, users store.UserStore, handoffs store.DesktopHandoffStore) {
 	km := newKeyManager(cfg.IssuerURL)
@@ -45,6 +45,7 @@ func RegisterAuthRoutes(r *gin.Engine, cfg SessionConfig, users store.UserStore,
 		a.GET("/callback", callbackHandler(cfg, authCfg, km, users))
 		a.GET("/me", SessionMiddleware(cfg, users), meHandler())
 		a.POST("/logout", logoutHandler(cfg))
+		a.GET("/desktop/begin", desktopBeginHandler(cfg))
 		a.GET("/desktop/complete", desktopCompleteHandler(cfg, users, handoffs))
 	}
 }
@@ -222,8 +223,8 @@ func callbackHandler(cfg SessionConfig, authCfg Config, km *keyManager, users st
 		// ── Desktop app sign-in: hand the result back to the app ─────────────
 		// The sign-in ran in the system browser on the desktop app's behalf;
 		// the session belongs in the app's webview, not this browser.
-		if port, challenge, ok := takeDesktopLogin(c, cfg); ok {
-			handoffURL, err := desktopHandoffURL(cfg, user.ID.String(), port, challenge)
+		if login, ok := takeDesktopLogin(c, cfg); ok {
+			handoffURL, err := desktopHandoffURL(cfg, user.ID.String(), login)
 			if err != nil {
 				slog.Error("desktop handoff token creation failed", "error", err)
 				c.Redirect(http.StatusFound, cfg.FrontendURL+"?error=server_error")
