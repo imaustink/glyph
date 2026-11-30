@@ -33,8 +33,9 @@ const (
 )
 
 // RegisterAuthRoutes adds /auth/login, /auth/callback, /auth/me, /auth/logout,
-// and /auth/desktop/complete (see desktop.go).
-func RegisterAuthRoutes(r *gin.Engine, cfg SessionConfig, users store.UserStore) {
+// and /auth/desktop/complete (see desktop.go). handoffs records redeemed
+// desktop handoff tokens and must be shared across API replicas.
+func RegisterAuthRoutes(r *gin.Engine, cfg SessionConfig, users store.UserStore, handoffs store.DesktopHandoffStore) {
 	km := newKeyManager(cfg.IssuerURL)
 	authCfg := Config{IssuerURL: cfg.IssuerURL, Audience: cfg.OAuth2.ClientID}
 
@@ -44,7 +45,7 @@ func RegisterAuthRoutes(r *gin.Engine, cfg SessionConfig, users store.UserStore)
 		a.GET("/callback", callbackHandler(cfg, authCfg, km, users))
 		a.GET("/me", SessionMiddleware(cfg, users), meHandler())
 		a.POST("/logout", logoutHandler(cfg))
-		a.GET("/desktop/complete", desktopCompleteHandler(cfg, users, newUsedHandoffs()))
+		a.GET("/desktop/complete", desktopCompleteHandler(cfg, users, handoffs))
 	}
 }
 

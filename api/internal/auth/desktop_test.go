@@ -169,28 +169,28 @@ func TestRedeemDesktopHandoff(t *testing.T) {
 	}
 
 	t.Run("valid", func(t *testing.T) {
-		got, err := redeemDesktopHandoff(cfg, newUsedHandoffs(), mint("right"), "right")
+		got, err := redeemDesktopHandoff(context.Background(), cfg, memstore.NewDesktopHandoffStore(), mint("right"), "right")
 		if err != nil || got.String() != userID {
 			t.Fatalf("got (%v, %v), want (%s, nil)", got, err, userID)
 		}
 	})
 	t.Run("wrong verifier", func(t *testing.T) {
-		if _, err := redeemDesktopHandoff(cfg, newUsedHandoffs(), mint("right"), "wrong"); err == nil {
+		if _, err := redeemDesktopHandoff(context.Background(), cfg, memstore.NewDesktopHandoffStore(), mint("right"), "wrong"); err == nil {
 			t.Fatal("want error")
 		}
 	})
 	t.Run("missing verifier", func(t *testing.T) {
-		if _, err := redeemDesktopHandoff(cfg, newUsedHandoffs(), mint("right"), ""); err == nil {
+		if _, err := redeemDesktopHandoff(context.Background(), cfg, memstore.NewDesktopHandoffStore(), mint("right"), ""); err == nil {
 			t.Fatal("want error")
 		}
 	})
 	t.Run("replay", func(t *testing.T) {
-		used := newUsedHandoffs()
+		used := memstore.NewDesktopHandoffStore()
 		token := mint("right")
-		if _, err := redeemDesktopHandoff(cfg, used, token, "right"); err != nil {
+		if _, err := redeemDesktopHandoff(context.Background(), cfg, used, token, "right"); err != nil {
 			t.Fatalf("first redeem: %v", err)
 		}
-		if _, err := redeemDesktopHandoff(cfg, used, token, "right"); err == nil {
+		if _, err := redeemDesktopHandoff(context.Background(), cfg, used, token, "right"); err == nil {
 			t.Fatal("second redeem: want error")
 		}
 	})
@@ -199,14 +199,14 @@ func TestRedeemDesktopHandoff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := redeemDesktopHandoff(cfg, newUsedHandoffs(), session, "right"); err == nil {
+		if _, err := redeemDesktopHandoff(context.Background(), cfg, memstore.NewDesktopHandoffStore(), session, "right"); err == nil {
 			t.Fatal("a session token must not be redeemable as a handoff")
 		}
 	})
 	t.Run("other secret", func(t *testing.T) {
 		other := cfg
 		other.SessionSecret = []byte("other-secret")
-		if _, err := redeemDesktopHandoff(other, newUsedHandoffs(), mint("right"), "right"); err == nil {
+		if _, err := redeemDesktopHandoff(context.Background(), other, memstore.NewDesktopHandoffStore(), mint("right"), "right"); err == nil {
 			t.Fatal("want error")
 		}
 	})
@@ -223,7 +223,7 @@ func TestDesktopCompleteHandler(t *testing.T) {
 	}
 
 	r := gin.New()
-	r.GET("/auth/desktop/complete", desktopCompleteHandler(cfg, users, newUsedHandoffs()))
+	r.GET("/auth/desktop/complete", desktopCompleteHandler(cfg, users, memstore.NewDesktopHandoffStore()))
 
 	raw, err := desktopHandoffURL(cfg, user.ID.String(), 4000, challengeFor("verifier"))
 	if err != nil {
@@ -257,5 +257,45 @@ func TestDesktopCompleteHandler(t *testing.T) {
 	claims, err := parseSessionToken(c.Value, cfg.SessionSecret)
 	if err != nil || claims.Subject != user.ID.String() {
 		t.Fatalf("session cookie: claims=%+v err=%v", claims, err)
+	}
+}
+
+// The API runs several replicas. A handoff redeemed on one must be rejected
+// on another, which holds as long as they share the DesktopHandoffStore (in
+// production, the Postgres one; see the integration test for that store).
+func TestDesktopCompleteHandler_ReplayAcrossInstances(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := testDesktopSessionConfig()
+	users := memstore.NewUserStore()
+	email, name := "a@example.com", "A"
+	user, err := users.Upsert(context.Background(), "sub", "iss", &email, &name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shared := memstore.NewDesktopHandoffStore()
+	replicaA, replicaB := gin.New(), gin.New()
+	replicaA.GET("/auth/desktop/complete", desktopCompleteHandler(cfg, users, shared))
+	replicaB.GET("/auth/desktop/complete", desktopCompleteHandler(cfg, users, shared))
+
+	raw, err := desktopHandoffURL(cfg, user.ID.String(), 4000, challengeFor("verifier"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := "/auth/desktop/complete?" + url.Values{"handoff": {handoffFromURL(t, raw)}, "verifier": {"verifier"}}.Encode()
+
+	w := httptest.NewRecorder()
+	replicaA.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+	if cookieNamed(w.Result().Cookies(), sessionCookieName) == nil {
+		t.Fatal("first redemption: no session cookie set")
+	}
+
+	w = httptest.NewRecorder()
+	replicaB.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+	if cookieNamed(w.Result().Cookies(), sessionCookieName) != nil {
+		t.Fatal("replay on another replica: must not set a session cookie")
+	}
+	if loc := w.Header().Get("Location"); loc != cfg.FrontendURL+"?error=desktop_handoff_failed" {
+		t.Fatalf("replay on another replica: Location = %q", loc)
 	}
 }

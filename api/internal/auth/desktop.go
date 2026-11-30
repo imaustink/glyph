@@ -28,6 +28,7 @@ package auth
 // the flow.
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -38,7 +39,6 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -145,37 +145,11 @@ func desktopHandoffURL(cfg SessionConfig, userID string, port int, challenge str
 	return fmt.Sprintf("http://127.0.0.1:%d/callback?handoff=%s", port, url.QueryEscape(token)), nil
 }
 
-// usedHandoffs remembers redeemed handoff token IDs until they expire, so each
-// token can be redeemed only once.
-type usedHandoffs struct {
-	mu   sync.Mutex
-	seen map[string]time.Time
-}
-
-func newUsedHandoffs() *usedHandoffs {
-	return &usedHandoffs{seen: make(map[string]time.Time)}
-}
-
-// claim marks id as used and reports whether it was unused before.
-func (u *usedHandoffs) claim(id string, expires time.Time) bool {
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	now := time.Now()
-	for k, exp := range u.seen {
-		if now.After(exp) {
-			delete(u.seen, k)
-		}
-	}
-	if _, dup := u.seen[id]; dup {
-		return false
-	}
-	u.seen[id] = expires
-	return true
-}
-
 // redeemDesktopHandoff validates a handoff token against the verifier and
-// returns the user ID it was issued for.
-func redeemDesktopHandoff(cfg SessionConfig, used *usedHandoffs, token, verifier string) (uuid.UUID, error) {
+// returns the user ID it was issued for. used records redeemed token IDs; it
+// must be shared by every API replica (the Postgres store is), or a token
+// could be redeemed once per replica.
+func redeemDesktopHandoff(ctx context.Context, cfg SessionConfig, used store.DesktopHandoffStore, token, verifier string) (uuid.UUID, error) {
 	claims := &desktopHandoffClaims{}
 	parsed, err := jwt.ParseWithClaims(token, claims, func(t *jwt.Token) (interface{}, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
@@ -193,7 +167,14 @@ func redeemDesktopHandoff(cfg SessionConfig, used *usedHandoffs, token, verifier
 		return uuid.Nil, fmt.Errorf("verifier does not match challenge")
 	}
 
-	if claims.ID == "" || !used.claim(claims.ID, claims.ExpiresAt.Time) {
+	if claims.ID == "" {
+		return uuid.Nil, fmt.Errorf("handoff token has no ID")
+	}
+	fresh, err := used.Claim(ctx, claims.ID, claims.ExpiresAt.Time)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("recording handoff token: %w", err)
+	}
+	if !fresh {
 		return uuid.Nil, fmt.Errorf("handoff token already used")
 	}
 
@@ -206,9 +187,9 @@ func redeemDesktopHandoff(cfg SessionConfig, used *usedHandoffs, token, verifier
 
 // desktopCompleteHandler finishes a desktop sign-in inside the app's webview:
 // it redeems the handoff token and sets the session cookie there.
-func desktopCompleteHandler(cfg SessionConfig, users store.UserStore, used *usedHandoffs) gin.HandlerFunc {
+func desktopCompleteHandler(cfg SessionConfig, users store.UserStore, used store.DesktopHandoffStore) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		userID, err := redeemDesktopHandoff(cfg, used, c.Query("handoff"), c.Query("verifier"))
+		userID, err := redeemDesktopHandoff(c.Request.Context(), cfg, used, c.Query("handoff"), c.Query("verifier"))
 		if err != nil {
 			slog.Warn("desktop sign-in handoff rejected", "error", err)
 			c.Redirect(http.StatusFound, cfg.FrontendURL+"?error=desktop_handoff_failed")
