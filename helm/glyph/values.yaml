@@ -14,6 +14,10 @@ fullnameOverride: ""
 # Frontend (SvelteKit app)
 # =============================================================================
 frontend:
+  # Spread replicas across nodes (topologySpreadConstraints on the hostname,
+  # ScheduleAnyway: never blocks scheduling on a small cluster).
+  spreadAcrossNodes: true
+
   replicaCount: 2
 
   image:
@@ -57,6 +61,10 @@ frontend:
 # API (Go / Gin)
 # =============================================================================
 api:
+  # Spread replicas across nodes (topologySpreadConstraints on the hostname,
+  # ScheduleAnyway: never blocks scheduling on a small cluster).
+  spreadAcrossNodes: true
+
   replicaCount: 2
 
   image:
@@ -133,6 +141,10 @@ api:
 # Collab (realtime collaborative editing — Hocuspocus / Yjs)
 # =============================================================================
 collab:
+  # Spread replicas across nodes (topologySpreadConstraints on the hostname,
+  # ScheduleAnyway: never blocks scheduling on a small cluster).
+  spreadAcrossNodes: true
+
   # Off by default. When on, a note opened in the browser is edited live with
   # anyone else who has it open, through this service. Turning it off again
   # is safe as long as serviceToken (or existingSecret) stays set: the API
