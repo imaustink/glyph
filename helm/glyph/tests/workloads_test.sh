@@ -38,3 +38,18 @@ test_api_has_no_collab_token_when_none_is_configured() {
   assert_ok
   assert_not_contains "$(doc Deployment glyph-api)" 'name: COLLAB_SERVICE_TOKEN' "no token env without a token"
 }
+
+# Replicas spread across nodes, so one node's loss doesn't take them all.
+test_replicas_spread_across_nodes() {
+  render "${COLLAB_ON[@]}"
+  assert_ok
+  local name d
+  for name in glyph-api glyph-frontend glyph-collab; do
+    d="$(doc Deployment "$name")"
+    assert_contains "$d" 'topologyKey: kubernetes.io/hostname' "$name spreads across nodes"
+    assert_contains "$d" 'whenUnsatisfiable: ScheduleAnyway' "$name spread never blocks scheduling"
+  done
+  render "${COLLAB_ON[@]}" --set api.spreadAcrossNodes=false
+  assert_ok
+  assert_not_contains "$(doc Deployment glyph-api)" 'topologySpreadConstraints:' "spreadAcrossNodes=false turns it off"
+}

@@ -14,6 +14,17 @@ spec:
       labels:
         {{- include "glyph.frontend.selectorLabels" . | nindent 8 }}
     spec:
+      {{- if .Values.frontend.spreadAcrossNodes }}
+      # Replicas on different nodes when there's room (ScheduleAnyway), so
+      # one node's loss doesn't take every replica with it.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "glyph.frontend.selectorLabels" . | nindent 14 }}
+      {{- end }}
       {{- with .Values.frontend.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
