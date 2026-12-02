@@ -294,6 +294,13 @@ cnpg:
   # or restart (restart the primary in place: a short outage).
   primaryUpdateMethod: switchover
 
+  # The primary's lease (CNPG spec.primaryLease: leaseDurationSeconds,
+  # renewDeadlineSeconds, retryPeriodSeconds). The primary renews it every
+  # retryPeriodSeconds, a write to the Kubernetes datastore each time; a
+  # standby promotes only after leaseDurationSeconds when the primary's node
+  # dies hard (a switchover releases it at once). Empty: CNPG's 15/10/2.
+  primaryLease: {}
+
   monitoring:
     # Scrape the instances (CNPG's enablePodMonitor; needs the Prometheus
     # Operator CRDs).

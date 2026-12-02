@@ -175,3 +175,21 @@ test_cnpg_objectstore_kept_with_the_cluster() {
   assert_not_contains "$o" 'resource-policy' "deleted with a disposable Cluster"
   assert_not_contains "$o" 'annotations:' "no empty annotations block"
 }
+
+test_cnpg_primary_lease_defaults_to_cnpg() {
+  render
+  assert_ok
+  assert_not_contains "$(doc Cluster glyph-db)" 'primaryLease' \
+    "no cnpg.primaryLease: CNPG's own lease defaults apply"
+}
+
+test_cnpg_primary_lease_is_passed_through() {
+  render --set cnpg.primaryLease.leaseDurationSeconds=30 \
+         --set cnpg.primaryLease.renewDeadlineSeconds=20 \
+         --set cnpg.primaryLease.retryPeriodSeconds=10
+  assert_ok
+  local c; c="$(doc Cluster glyph-db)"
+  assert_contains "$c" 'leaseDurationSeconds: 30' "lease duration passed through"
+  assert_contains "$c" 'renewDeadlineSeconds: 20' "renew deadline passed through"
+  assert_contains "$c" 'retryPeriodSeconds: 10' "retry period passed through"
+}
