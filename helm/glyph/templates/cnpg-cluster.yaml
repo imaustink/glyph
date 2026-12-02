@@ -44,6 +44,11 @@ spec:
   primaryUpdateMethod: {{ . }}
   {{- end }}
 
+  {{- with .Values.cnpg.primaryLease }}
+  primaryLease:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+
   {{- if .Values.cnpg.backup.enabled }}
   {{- if eq .Values.cnpg.backup.method "plugin" }}
   # WAL archiving and base backups through the Barman Cloud plugin, to the
