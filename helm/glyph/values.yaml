@@ -301,6 +301,13 @@ cnpg:
   # dies hard (a switchover releases it at once). Empty: CNPG's 15/10/2.
   primaryLease: {}
 
+  # Extra annotations on the Cluster. For example
+  # kubectl.kubernetes.io/restartedAt: "<time>" makes CloudNativePG restart
+  # the instances one at a time (switching the primary over), as
+  # `kubectl cnpg restart` does: a restart from git, e.g. so the instance
+  # managers pick up a changed primaryLease.
+  annotations: {}
+
   monitoring:
     # Scrape the instances (CNPG's enablePodMonitor; needs the Prometheus
     # Operator CRDs).
