@@ -193,3 +193,11 @@ test_cnpg_primary_lease_is_passed_through() {
   assert_contains "$c" 'renewDeadlineSeconds: 20' "renew deadline passed through"
   assert_contains "$c" 'retryPeriodSeconds: 10' "retry period passed through"
 }
+
+test_cnpg_cluster_annotations_are_passed_through() {
+  render --set-string 'cnpg.annotations.kubectl\.kubernetes\.io/restartedAt=2026-12-02T21:30:00Z'
+  assert_ok
+  local c; c="$(doc Cluster glyph-db)"
+  assert_contains "$c" 'kubectl.kubernetes.io/restartedAt: "2026-12-02T21:30:00Z"' "cnpg.annotations land on the Cluster"
+  assert_contains "$c" 'helm.sh/resource-policy: keep' "the chart's own annotations stay"
+}

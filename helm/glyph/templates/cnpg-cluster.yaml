@@ -3,8 +3,11 @@ apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
   name: {{ include "glyph.cnpg.clusterName" . }}
-  {{- if or .Values.cnpg.retainOnDelete .Values.argocd.enabled }}
+  {{- if or .Values.cnpg.retainOnDelete .Values.argocd.enabled .Values.cnpg.annotations }}
   annotations:
+    {{- with .Values.cnpg.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
     {{- if .Values.cnpg.retainOnDelete }}
     # The database outlives the release: `helm uninstall`, an Argo prune or
     # app deletion, or a chart refactor must never delete it. Delete it by
