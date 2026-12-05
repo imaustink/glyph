@@ -35,7 +35,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ0NzMyQzRBRjBGMUJGMDMKUldRRHYvSHdTaXh6MUdsQVBpRDZmMUVYeU1iZzlibjJMc1MzSGpVOFl0V0M5NU5tTnRtMFZCaWcK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDIwODg1MzRFNTQxMDE3OEQKUldTTkZ4QlVUbE9JSUUyTVdFclFjWmtEaXNrWGNldVlYKzFCU0RtSVNjWFUyb2U0VDJWWmdlcmsK",
       "endpoints": [
         "https://github.com/imaustink/glyph/releases/latest/download/latest.json"
       ]
