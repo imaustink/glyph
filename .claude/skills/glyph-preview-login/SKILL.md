@@ -8,8 +8,9 @@ description: Sign in to a Glyph PR preview environment (https://pr-<n>.glyph-pre
 Every open same-repo Glyph PR labeled `preview` gets its own deployment at
 `https://pr-<number>.glyph-preview.kurpuis.com`, with its own database seeded
 with a "Glyph Demo" workspace (notes, tasks, boards, templates). Sign-in is
-Pocket ID, which uses passkeys only. You sign in as the `glyph-agent` user
-with a software passkey.
+Pocket ID, which uses passkeys only. You sign in as the `glyph-agent` user,
+whose passkey you never hold: in an aktis agent pod, aktis's egress proxy
+signs in to Pocket ID for you.
 
 ## Sign in
 
@@ -37,10 +38,16 @@ curl -H "$(node scripts/preview-login.mjs 123 --print-cookie-header)" \
   -H 'X-Requested-With: fetch' https://pr-123.glyph-preview.kurpuis.com/api/v1/...
 ```
 
-It needs `GLYPH_AGENT_PASSKEY`, the passkey as JSON, which the agent
-environment provides. Without it, say so and stop; don't try another way in.
-It uses the system Chromium (`CHROME_BIN`); only Chromium supports the
-virtual authenticator it relies on.
+In an aktis agent pod, the Pocket ID sign-in comes from aktis's egress proxy:
+it holds glyph-agent's passkey, signs in to Pocket ID itself, and adds the
+Pocket ID session to the browser's requests. The browser arrives signed in,
+and the script only confirms the account ("Sign in") on Pocket ID. You need
+no credential of your own.
+
+`GLYPH_AGENT_PASSKEY` (the passkey as JSON) is a legacy fallback for pods
+not yet on the proxy: when it is set, the script loads it into a Chromium
+virtual authenticator instead. It uses the system Chromium (`CHROME_BIN`).
+If sign-in fails either way, say so and stop; don't try another way in.
 
 ## Before you sign in
 
@@ -56,14 +63,17 @@ virtual authenticator it relies on.
 
 - **Previews only.** glyph-agent can't sign in to production
   (glyph.kurpuis.com), and you must not try.
-- **Treat the session and the passkey as secrets.** Never print
-  `GLYPH_AGENT_PASSKEY`, the storageState file, or the cookie into logs, PR
+- **Treat the session as a secret.** Never print the storageState file or
+  the cookie (or `GLYPH_AGENT_PASSKEY`, where it is still set) into logs, PR
   comments or chat, and never commit `.preview-auth/`.
 - **Data is disposable.** Each preview's database is deleted with the
   preview. Edit freely, but anything you create exists only in that preview.
 - **Failures:**
   - "not allowed to access this service": glyph-agent isn't in the Pocket ID
     `glyph-preview-users` group.
-  - Stuck at Pocket ID's login page: the passkey was revoked or rotated. An
-    operator re-enrolls it with `scripts/preview-agent-enroll.mjs`.
+  - "Pocket ID wants a passkey" / stuck at Pocket ID's "Authenticate"
+    prompt: the egress proxy didn't supply a Pocket ID session. Its sign-in
+    failed, or its copy of the passkey is revoked or stale (with the legacy
+    `GLYPH_AGENT_PASSKEY`: that passkey was revoked or rotated). An operator
+    re-enrolls it with `scripts/preview-agent-enroll.mjs`.
   - Report either; don't work around it.

@@ -9,9 +9,12 @@
 //    (STATIC_API_KEY, read from the pocket-id-secrets Secret) and redeems it
 //    in a headless Chromium with a virtual authenticator.
 // 2. Registers a new passkey on that authenticator, exports it (private key
-//    included), and writes it to controller-agent/glyph-agent-passkey
-//    (key credential.json), which claude-code-swe-agent receives as
-//    GLYPH_AGENT_PASSKEY.
+//    included), and writes it to the Secret aktis/glyph-agent-passkey (key
+//    credential.json). aktis's egress proxy reads it there and signs agents'
+//    browsers in to Pocket ID; it is not mounted into agent pods.
+//    Vault (aktis/glyph-agent-passkey) is the source of truth: an
+//    ExternalSecret syncs it into that Secret and overwrites what this script
+//    wrote on its next refresh. Put the new credential into Vault as well.
 // 3. With --replace, deletes glyph-agent's other passkeys once the new one
 //    is stored, so the old credential stops working. Without it, the script
 //    refuses if glyph-agent already has a passkey.
@@ -23,8 +26,9 @@ import { execFileSync } from 'node:child_process';
 
 const POCKET_ID = 'https://pocket-id.kurpuis.com';
 const AGENT = 'glyph-agent';
-const SECRET_NS = 'controller-agent';
+const SECRET_NS = 'aktis';
 const SECRET = 'glyph-agent-passkey';
+const VAULT_PATH = 'aktis/glyph-agent-passkey';
 
 const args = process.argv.slice(2);
 const ctxIdx = args.indexOf('--context');
@@ -105,7 +109,7 @@ async function main() {
       metadata: {
         name: SECRET, namespace: SECRET_NS,
         labels: { 'app.kubernetes.io/part-of': 'glyph-previews' },
-        annotations: { 'glyph.kurpuis.com/purpose': 'Passkey of the Pocket ID user glyph-agent; signs claude-code-swe-agent in to Glyph PR previews (GLYPH_AGENT_PASSKEY). Rotate: glyph scripts/preview-agent-enroll.mjs --replace.' },
+        annotations: { 'glyph.kurpuis.com/purpose': `Passkey of the Pocket ID user glyph-agent; aktis's egress proxy uses it to sign agents in to Glyph PR previews. Source of truth: Vault ${VAULT_PATH}. Rotate: glyph scripts/preview-agent-enroll.mjs --replace.` },
       },
       stringData: { 'credential.json': JSON.stringify({ ...credentials[0], pocketIdUser: AGENT, enrolledAt: new Date().toISOString() }) },
     };
@@ -113,6 +117,7 @@ async function main() {
     // last-applied-configuration annotation, which describe/get -o yaml print.
     kubectl(['apply', '--server-side', '--force-conflicts', '--field-manager=preview-agent-enroll', '-f', '-'], JSON.stringify(secret));
     console.error(`enrolled a passkey for ${AGENT}; stored in ${SECRET_NS}/${SECRET}[credential.json]`);
+    console.error(`Vault ${VAULT_PATH} is the source of truth: copy credential.json there too, or the ExternalSecret reverts ${SECRET_NS}/${SECRET} on its next refresh`);
 
     if (replace) {
       for (const c of existing) {
