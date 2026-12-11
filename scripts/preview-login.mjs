@@ -10,11 +10,18 @@
 // or pass the cookie to curl / the API (see --print-cookie-header).
 //
 // How: glyph-agent has a passkey (a WebAuthn credential, private key
-// included) stored as a Kubernetes Secret and handed to the agent as
-// GLYPH_AGENT_PASSKEY (JSON; or a file path in GLYPH_AGENT_PASSKEY_FILE). This
-// script loads it into a Chrome DevTools virtual authenticator, starts the
-// preview's normal login, and lets Pocket ID authenticate the passkey. Only
-// Chromium has virtual authenticators.
+// included). In an aktis agent pod the agent never sees it: aktis's egress
+// proxy holds it, signs in to Pocket ID itself, and adds the Pocket ID session
+// cookie to the browser's Pocket ID requests (/authorize, /api/users/me,
+// /api/oidc/interactions/*/complete). So the browser arrives signed in, and
+// this script only starts the preview's normal login and confirms the
+// account ("Sign in") on Pocket ID's /interaction page.
+//
+// Legacy fallback, until every agent pod is on the proxy: if
+// GLYPH_AGENT_PASSKEY (JSON; or a file path in GLYPH_AGENT_PASSKEY_FILE) is
+// set, the script loads the passkey into a Chrome DevTools virtual
+// authenticator and lets Pocket ID authenticate it. Only Chromium has virtual
+// authenticators.
 //
 // glyph-agent can sign in to previews only: Pocket ID's `glyph-preview` client
 // allows the glyph-preview-users group; production's `glyph` client refuses
@@ -28,7 +35,7 @@
 //                           (secret: it is a live session for that preview)
 //   --headed                show the browser (local debugging)
 //
-// Env: GLYPH_AGENT_PASSKEY / GLYPH_AGENT_PASSKEY_FILE (required),
+// Env: GLYPH_AGENT_PASSKEY / GLYPH_AGENT_PASSKEY_FILE (optional, legacy),
 //      CHROME_BIN (system Chromium; the agent image sets it).
 import { chromium } from '@playwright/test';
 import { mkdirSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
@@ -71,13 +78,12 @@ function parseArgs(argv) {
   return opts;
 }
 
+// The legacy passkey, or null when the egress proxy supplies the Pocket ID
+// session instead.
 function loadPasskey() {
   const raw = process.env.GLYPH_AGENT_PASSKEY
     || (process.env.GLYPH_AGENT_PASSKEY_FILE && readFileSync(process.env.GLYPH_AGENT_PASSKEY_FILE, 'utf8'));
-  if (!raw) {
-    console.error('preview-login: GLYPH_AGENT_PASSKEY (or GLYPH_AGENT_PASSKEY_FILE) is not set');
-    process.exit(2);
-  }
+  if (!raw) return null;
   // JSON.parse's message quotes part of the input; never let it reach logs.
   let c;
   try { c = JSON.parse(raw); } catch { throw new Error('passkey is not valid JSON'); }
@@ -98,25 +104,28 @@ async function main() {
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
-    const cdp = await context.newCDPSession(page);
-    await cdp.send('WebAuthn.enable');
-    const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
-      options: {
-        protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
-        hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
-      },
-    });
-    await cdp.send('WebAuthn.addCredential', {
-      authenticatorId,
-      credential: {
-        credentialId: passkey.credentialId, isResidentCredential: true, rpId: passkey.rpId,
-        privateKey: passkey.privateKey, userHandle: passkey.userHandle, signCount: passkey.signCount ?? 0,
-      },
-    });
+    if (passkey) {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('WebAuthn.enable');
+      const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+        options: {
+          protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
+          hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+        },
+      });
+      await cdp.send('WebAuthn.addCredential', {
+        authenticatorId,
+        credential: {
+          credentialId: passkey.credentialId, isResidentCredential: true, rpId: passkey.rpId,
+          privateKey: passkey.privateKey, userHandle: passkey.userHandle, signCount: passkey.signCount ?? 0,
+        },
+      });
+    }
 
     // The preview's own login: it redirects to Pocket ID, which wants the
-    // passkey (its "Authenticate" button) unless a session already exists,
-    // then sends the browser back to the preview's /auth/callback.
+    // passkey (its "Authenticate" button) unless a session already exists
+    // (the egress proxy's), then sends the browser back to the preview's
+    // /auth/callback.
     await page.goto(`${opts.origin}/auth/login`);
     const back = u => u.origin === opts.origin && !u.pathname.startsWith('/auth/');
     const deadline = Date.now() + 60_000;
@@ -136,9 +145,15 @@ async function main() {
         // "Authenticate" asks for the passkey. "Sign in" is the account
         // confirmation Pocket ID shows on /interaction, because Glyph's login
         // sends prompt=select_account.
-        for (const name of [/^Authenticate$/, /^Sign in$/]) {
+        const authenticate = /^Authenticate$/;
+        for (const name of [authenticate, /^Sign in$/]) {
           const btn = page.getByRole('button', { name });
           if (await btn.isVisible().catch(() => false)) {
+            if (name === authenticate && !passkey) {
+              throw new Error('Pocket ID wants a passkey, so the egress proxy did not supply a Pocket ID session '
+                + '(its sign-in failed, or its copy of the glyph-agent passkey is revoked or stale), '
+                + 'and GLYPH_AGENT_PASSKEY is not set');
+            }
             await btn.click();
             await page.waitForURL(x => x.pathname !== u.pathname || x.origin !== u.origin, { timeout: 20_000 }).catch(() => {});
             break;
@@ -158,8 +173,7 @@ async function main() {
     mkdirSync(dirname(opts.out), { recursive: true });
     const state = await context.storageState();
     // Keep only the preview's own cookies/storage. The Pocket ID session cookie
-    // would let the holder add a glyph-agent passkey that survives rotation.
-    const host = new URL(opts.origin).hostname;
+    // would let the holder add a glyph-agent passkey that survives rotation.    const host = new URL(opts.origin).hostname;
     state.cookies = state.cookies.filter(c => {
       const d = c.domain.replace(/^\./, '');
       return host === d || host.endsWith(`.${d}`);
