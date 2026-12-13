@@ -75,5 +75,7 @@ If sign-in fails either way, say so and stop; don't try another way in.
     prompt: the egress proxy didn't supply a Pocket ID session. Its sign-in
     failed, or its copy of the passkey is revoked or stale (with the legacy
     `GLYPH_AGENT_PASSKEY`: that passkey was revoked or rotated). An operator
-    re-enrolls it with `scripts/preview-agent-enroll.mjs`.
+    re-enrolls it with `scripts/preview-agent-enroll.mjs --replace`, which
+    stores the new passkey in Vault (`secret/aktis/glyph-agent-passkey`) and
+    the `aktis/glyph-agent-passkey` Secret before it revokes the old one.
   - Report either; don't work around it.

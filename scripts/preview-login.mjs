@@ -173,7 +173,8 @@ async function main() {
     mkdirSync(dirname(opts.out), { recursive: true });
     const state = await context.storageState();
     // Keep only the preview's own cookies/storage. The Pocket ID session cookie
-    // would let the holder add a glyph-agent passkey that survives rotation.    const host = new URL(opts.origin).hostname;
+    // would let the holder add a glyph-agent passkey that survives rotation.
+    const host = new URL(opts.origin).hostname;
     state.cookies = state.cookies.filter(c => {
       const d = c.domain.replace(/^\./, '');
       return host === d || host.endsWith(`.${d}`);
