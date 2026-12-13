@@ -33,10 +33,20 @@ import (
 // discover its provider cannot log anyone in, and substituting a default
 // provider would hide that behind a confusing provider-side error.
 func DiscoverEndpoint(ctx context.Context, issuerURL string) (oauth2.Endpoint, string, error) {
+	return DiscoverEndpointVia(ctx, issuerURL, "")
+}
+
+// DiscoverEndpointVia is DiscoverEndpoint with the API's own calls to the
+// provider going to internalURL (OIDC_INTERNAL_URL) instead of the issuer:
+// the discovery document is fetched from there and the token endpoint is
+// rewritten to it (see backchannelURL). The issuer check and the returned
+// authorize URL, which the browser follows, are unchanged. An empty
+// internalURL means the issuer.
+func DiscoverEndpointVia(ctx context.Context, issuerURL, internalURL string) (oauth2.Endpoint, string, error) {
 	var ep oauth2.Endpoint
 
 	issuerURL = strings.TrimRight(issuerURL, "/")
-	discoveryURL := issuerURL + "/.well-known/openid-configuration"
+	discoveryURL := backchannelBase(issuerURL, internalURL) + "/.well-known/openid-configuration"
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -95,6 +105,6 @@ func DiscoverEndpoint(ctx context.Context, issuerURL string) (oauth2.Endpoint, s
 	}
 
 	ep.AuthURL = doc.AuthorizeURL
-	ep.TokenURL = doc.TokenURL
+	ep.TokenURL = backchannelURL(doc.TokenURL, canonicalIssuer, internalURL)
 	return ep, canonicalIssuer, nil
 }

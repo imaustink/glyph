@@ -19,6 +19,7 @@ import (
 type SessionConfig struct {
 	OAuth2        oauth2.Config
 	IssuerURL     string // e.g. https://accounts.google.com
+	InternalURL   string // optional: where the API itself reaches the provider (Config.InternalURL)
 	SessionSecret []byte // HMAC key for signing session JWTs
 	CookieDomain  string // e.g. "localhost"
 	CookieSecure  bool   // true in production (HTTPS)
@@ -37,7 +38,8 @@ const (
 // desktop handoff tokens and must be shared across API replicas.
 func RegisterAuthRoutes(r *gin.Engine, cfg SessionConfig, users store.UserStore, handoffs store.DesktopHandoffStore) {
 	km := newKeyManager(cfg.IssuerURL)
-	authCfg := Config{IssuerURL: cfg.IssuerURL, Audience: cfg.OAuth2.ClientID}
+	km.internalURL = cfg.InternalURL
+	authCfg := Config{IssuerURL: cfg.IssuerURL, InternalURL: cfg.InternalURL, Audience: cfg.OAuth2.ClientID}
 
 	a := r.Group("/auth")
 	{

@@ -52,6 +52,7 @@ api/
 | `DATABASE_URL` | Postgres connection string, e.g. `postgres://user:pass@host:5432/db?sslmode=disable` |
 | `PORT` | HTTP port (default: `8080`) |
 | `OIDC_ISSUER_URL` | OIDC provider base URL, e.g. `https://accounts.google.com` |
+| `OIDC_INTERNAL_URL` | Optional. Where the API itself reaches the provider (discovery, token exchange, JWKS), e.g. its in-cluster Service, when `OIDC_ISSUER_URL` isn't reachable from the pod. Browsers and the `iss` check still use `OIDC_ISSUER_URL`. |
 | `OIDC_AUDIENCE` | Expected `aud` claim — your OAuth2 client ID |
 | `GIN_MODE` | `debug` or `release` (default: `release`) |
 | `FRONTEND_URL` | Public origin of the app (default: `http://localhost:5173`). Also the OAuth issuer and MCP resource base advertised in `/.well-known/` discovery, so it must be the URL agents reach Glyph at |

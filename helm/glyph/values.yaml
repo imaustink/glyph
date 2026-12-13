@@ -110,6 +110,11 @@ api:
     clientId: ""
     clientSecret: ""
     redirectUrl: ""
+    # Where the API itself reaches the provider (discovery, token exchange,
+    # JWKS) when issuerUrl isn't reachable from the pod, e.g. the provider's
+    # in-cluster Service. Browsers and the token's iss check still use
+    # issuerUrl. Empty: issuerUrl.
+    internalUrl: ""
     # Use an existing secret instead of creating one (key: client-secret)
     existingSecret: ""
 

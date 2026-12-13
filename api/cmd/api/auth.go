@@ -114,7 +114,13 @@ func setupOIDCAuth(ctx context.Context, r *gin.Engine, s *stores, issuer, client
 	// fallback yields a server that validates tokens against the configured
 	// issuer while sending users somewhere else to authenticate, which cannot
 	// succeed and reports itself far from the cause.
-	endpoint, canonicalIssuer, err := auth.DiscoverEndpoint(ctx, issuer)
+	//
+	// OIDC_INTERNAL_URL, if set, is where the API itself reaches the provider
+	// (discovery, token exchange, JWKS): its in-cluster address, say, where the
+	// public one isn't reachable from the pod. Browsers and the iss check still
+	// use OIDC_ISSUER_URL.
+	internalURL := os.Getenv("OIDC_INTERNAL_URL")
+	endpoint, canonicalIssuer, err := auth.DiscoverEndpointVia(ctx, issuer, internalURL)
 	if err != nil {
 		log.Fatalf("OIDC discovery failed for issuer %q: %v", issuer, err)
 	}
@@ -128,6 +134,7 @@ func setupOIDCAuth(ctx context.Context, r *gin.Engine, s *stores, issuer, client
 			Scopes:       []string{"openid", "email", "profile"},
 		},
 		IssuerURL:     canonicalIssuer,
+		InternalURL:   internalURL,
 		SessionSecret: sessionSecret,
 		CookieDomain:  cookieDomain,
 		CookieSecure:  cookieSecure,
@@ -135,7 +142,7 @@ func setupOIDCAuth(ctx context.Context, r *gin.Engine, s *stores, issuer, client
 	}
 
 	auth.RegisterAuthRoutes(r, sessionCfg, users, s.handoffs)
-	slog.Info("OIDC auth enabled", "issuer", issuer, "client_id", clientID)
+	slog.Info("OIDC auth enabled", "issuer", issuer, "internal_url", internalURL, "client_id", clientID)
 
 	sessionMw := auth.SessionMiddleware(sessionCfg, users)
 	oauthCfg := glyphoauth.Config{
