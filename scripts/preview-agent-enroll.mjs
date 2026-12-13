@@ -8,23 +8,35 @@
 // 1. Mints a one-time sign-in code for glyph-agent with Pocket ID's admin API
 //    (STATIC_API_KEY, read from the pocket-id-secrets Secret) and redeems it
 //    in a headless Chromium with a virtual authenticator.
-// 2. Registers a new passkey on that authenticator, exports it (private key
-//    included), and writes it to controller-agent/glyph-agent-passkey
-//    (key credential.json), which claude-code-swe-agent receives as
-//    GLYPH_AGENT_PASSKEY.
-// 3. With --replace, deletes glyph-agent's other passkeys once the new one
-//    is stored, so the old credential stops working. Without it, the script
-//    refuses if glyph-agent already has a passkey.
+// 2. Registers a new passkey on that authenticator and exports it (private
+//    key included).
+// 3. Writes it to Vault (KV v2 mount `secret`, path aktis/glyph-agent-passkey,
+//    key credential.json), the source of truth, and reads it back to check.
+//    If that fails, the script stops: the Secret and old passkeys are left
+//    alone (the new passkey stays registered but unused; the next --replace
+//    removes it).
+// 4. Writes it to the Secret aktis/glyph-agent-passkey too, so aktis's egress
+//    proxy (which reads it there to sign agents' browsers in to Pocket ID)
+//    picks it up now instead of on the ExternalSecret's next refresh. It is
+//    not mounted into agent pods.
+// 5. With --replace, deletes glyph-agent's other passkeys, but only after
+//    steps 3 and 4 succeeded, so neither Vault nor the Secret can be left
+//    holding a revoked credential. Without --replace, the script refuses if
+//    glyph-agent already has a passkey.
 //
-// Nothing secret is printed. Needs kubectl access to the homelab cluster
-// and Chromium (CHROME_BIN, or Playwright's).
+// Nothing secret is printed or written to disk. Needs kubectl access to the
+// homelab cluster, the vault CLI signed in with write access to
+// secret/aktis/glyph-agent-passkey (VAULT_ADDR, VAULT_TOKEN or a token
+// helper), and Chromium (CHROME_BIN, or Playwright's).
 import { chromium } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 
 const POCKET_ID = 'https://pocket-id.kurpuis.com';
 const AGENT = 'glyph-agent';
-const SECRET_NS = 'controller-agent';
+const SECRET_NS = 'aktis';
 const SECRET = 'glyph-agent-passkey';
+const VAULT_MOUNT = 'secret';
+const VAULT_PATH = 'aktis/glyph-agent-passkey';
 
 const args = process.argv.slice(2);
 const ctxIdx = args.indexOf('--context');
@@ -36,6 +48,9 @@ if (!context) {
 }
 
 const kubectl = (a, input) => execFileSync('kubectl', ['--context', context, ...a],
+  { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'inherit'] });
+// `key=-` makes vault read the value from stdin, so it never appears in argv.
+const vault = (a, input) => execFileSync('vault', a,
   { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'inherit'] });
 const apiKey = Buffer.from(kubectl(['-n', 'pocket-id', 'get', 'secret', 'pocket-id-secrets',
   '-o', 'jsonpath={.data.STATIC_API_KEY}']), 'base64').toString();
@@ -99,20 +114,43 @@ async function main() {
     const newOnes = after.filter(c => !existing.some(e => e.id === c.id));
     if (newOnes.length !== 1) throw new Error(`Pocket ID shows ${newOnes.length} new passkeys, expected 1`);
 
-    // Store it (create or replace), never printing it.
+    const credentialJson = JSON.stringify({ ...credentials[0], pocketIdUser: AGENT, enrolledAt: new Date().toISOString() });
+
+    // Vault first: it is the source of truth, and the ExternalSecret would
+    // revert the k8s Secret to whatever Vault holds. If writing or reading it
+    // back fails, stop before touching the Secret or the old passkeys. Don't
+    // revoke the new passkey here: the write may have landed anyway, and
+    // Vault must never be left holding a revoked credential.
+    try {
+      vault(['kv', 'put', `-mount=${VAULT_MOUNT}`, VAULT_PATH, 'credential.json=-'], credentialJson);
+      const stored = vault(['kv', 'get', `-mount=${VAULT_MOUNT}`, '-field=credential.json', VAULT_PATH]);
+      if (stored.trim() !== credentialJson) throw new Error('reading it back returned a different credential');
+    } catch (err) {
+      throw new Error(`storing the new passkey in Vault ${VAULT_MOUNT}/${VAULT_PATH} failed (${err.message.split('\n')[0]}); the Secret and old passkeys were not touched. Fix Vault access and re-run with --replace`);
+    }
+    console.error(`stored the new passkey in Vault ${VAULT_MOUNT}/${VAULT_PATH}[credential.json]`);
+
+    // Then the k8s Secret (create or replace), never printing it.
     const secret = {
       apiVersion: 'v1', kind: 'Secret', type: 'Opaque',
       metadata: {
         name: SECRET, namespace: SECRET_NS,
         labels: { 'app.kubernetes.io/part-of': 'glyph-previews' },
-        annotations: { 'glyph.kurpuis.com/purpose': 'Passkey of the Pocket ID user glyph-agent; signs claude-code-swe-agent in to Glyph PR previews (GLYPH_AGENT_PASSKEY). Rotate: glyph scripts/preview-agent-enroll.mjs --replace.' },
+        annotations: { 'glyph.kurpuis.com/purpose': `Passkey of the Pocket ID user glyph-agent; aktis's egress proxy uses it to sign agents in to Glyph PR previews. Source of truth: Vault ${VAULT_MOUNT}/${VAULT_PATH}. Rotate: glyph scripts/preview-agent-enroll.mjs --replace.` },
       },
-      stringData: { 'credential.json': JSON.stringify({ ...credentials[0], pocketIdUser: AGENT, enrolledAt: new Date().toISOString() }) },
+      stringData: { 'credential.json': credentialJson },
     };
     // Server-side apply: client-side apply would copy the private key into the
     // last-applied-configuration annotation, which describe/get -o yaml print.
-    kubectl(['apply', '--server-side', '--force-conflicts', '--field-manager=preview-agent-enroll', '-f', '-'], JSON.stringify(secret));
-    console.error(`enrolled a passkey for ${AGENT}; stored in ${SECRET_NS}/${SECRET}[credential.json]`);
+    // If this fails, Vault already holds the new credential, so the
+    // ExternalSecret still delivers it within its refresh interval; but stop
+    // here rather than revoke the passkey the egress proxy is using now.
+    try {
+      kubectl(['apply', '--server-side', '--force-conflicts', '--field-manager=preview-agent-enroll', '-f', '-'], JSON.stringify(secret));
+    } catch (err) {
+      throw new Error(`Vault has the new passkey, but writing ${SECRET_NS}/${SECRET} failed (${err.message.split('\n')[0]}); old passkeys were not deleted. Re-run with --replace once the ExternalSecret has synced`);
+    }
+    console.error(`enrolled a passkey for ${AGENT}; stored in Vault ${VAULT_MOUNT}/${VAULT_PATH} and ${SECRET_NS}/${SECRET}[credential.json]`);
 
     if (replace) {
       for (const c of existing) {
