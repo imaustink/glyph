@@ -39,6 +39,11 @@ type Config struct {
 	// The JWKS endpoint is discovered via <IssuerURL>/.well-known/openid-configuration.
 	IssuerURL string
 
+	// InternalURL, if set, is where the API itself reaches the provider
+	// (discovery and JWKS), e.g. its in-cluster Service. Tokens are still
+	// checked against IssuerURL. OIDC_INTERNAL_URL.
+	InternalURL string
+
 	// Audience is the expected "aud" claim value (your client_id).
 	Audience string
 }
@@ -46,6 +51,7 @@ type Config struct {
 // Middleware validates the Bearer JWT, upserts the user, and stores it in ctx.
 func Middleware(cfg Config, users store.UserStore) gin.HandlerFunc {
 	km := newKeyManager(cfg.IssuerURL)
+	km.internalURL = cfg.InternalURL
 
 	return func(c *gin.Context) {
 		rawToken, err := extractBearer(c.GetHeader("Authorization"))
@@ -149,11 +155,12 @@ func validateToken(ctx context.Context, rawToken string, cfg Config, km *keyMana
 // even when many concurrent requests race past the TTL check simultaneously.
 
 type keyManager struct {
-	issuerURL string
-	mu        sync.RWMutex
-	keys      map[string]interface{} // kid → crypto public key
-	fetchedAt time.Time
-	sfg       singleflight.Group
+	issuerURL   string
+	internalURL string // see Config.InternalURL
+	mu          sync.RWMutex
+	keys        map[string]interface{} // kid → crypto public key
+	fetchedAt   time.Time
+	sfg         singleflight.Group
 }
 
 const jwksCacheTTL = 5 * time.Minute
@@ -230,7 +237,7 @@ func (km *keyManager) refresh(ctx context.Context) error {
 }
 
 func (km *keyManager) discoverJWKSURI(ctx context.Context) (string, error) {
-	discoveryURL := strings.TrimRight(km.issuerURL, "/") + "/.well-known/openid-configuration"
+	discoveryURL := backchannelBase(km.issuerURL, km.internalURL) + "/.well-known/openid-configuration"
 
 	// Use parent context with a timeout
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -259,7 +266,7 @@ func (km *keyManager) discoverJWKSURI(ctx context.Context) (string, error) {
 	if doc.JWKSURI == "" {
 		return "", errors.New("discovery document missing jwks_uri")
 	}
-	return doc.JWKSURI, nil
+	return backchannelURL(doc.JWKSURI, km.issuerURL, km.internalURL), nil
 }
 
 func stringPtr(v interface{}) *string {
